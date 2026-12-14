@@ -116,7 +116,7 @@ fun CategoryPageContent(
             ) {
                 itemsIndexed(
                     items = category.items,
-                    key = { _, item -> item.id }
+                    key = { _, item -> "${item.categoryName}/${item.id}" }
                 ) { index, item ->
                     StaggeredAnimatedItem(
                         index = index,

@@ -1,43 +1,38 @@
 package com.example.androidkiosk.model
 
+import com.touch.ordering.CartLine
+import com.touch.ordering.MenuProduct
+import com.touch.ordering.MenuSection
+import com.touch.ordering.MenuSize
 import com.google.firebase.database.Exclude
 import com.google.firebase.database.PropertyName
 import kotlinx.serialization.Serializable
 
 /** A single size option for a drink item. */
 @Serializable
-data class SizeOption(val priceModifier: Double = 0.0)
+data class SizeOption(override val priceModifier: Double = 0.0) : MenuSize
 
 data class MenuItem(
-    val id: String = "",
+    override val id: String = "",
     /** Category this item belongs to. Populated from the entity, not from Firebase directly. */
-    @get:Exclude val categoryName: String = "",
-    val name: String = "",
-    val price: Double = 0.0,
+    @get:Exclude override val categoryName: String = "",
+    override val name: String = "",
+    override val price: Double = 0.0,
     val imageUrl: String = "",
-    val available: Boolean = true,
+    override val available: Boolean = true,
     @get:PropertyName("isBestSeller")
     var isBestSeller: Boolean = false,
     /** Size options keyed by size name ("Medium", "Large"). Populated from the entity. */
-    @get:Exclude val sizes: Map<String, SizeOption> = emptyMap()
-)
+    @get:Exclude override val sizes: Map<String, SizeOption> = emptyMap()
+) : MenuProduct
 
-data class CategoryWithItems(
-    val categoryName: String,
-    val items: List<MenuItem>
-)
+typealias CategoryWithItems = MenuSection<MenuItem>
 
-data class CartItem(
-    val menuItem: MenuItem,
-    /** Size-adjusted effective price (base price + priceModifier for the selected size). */
-    val price: Double,
-    var quantity: Int,
-    /** Selected size label ("Medium", "Large"). Empty string means no size applies. */
-    val selectedSize: String = ""
-)
+typealias CartItem = CartLine<MenuItem>
 
 enum class PaymentMethod {
     QR_CODE,
+    MANUAL_QR,
     COUNTER
 }
 
@@ -55,7 +50,7 @@ data class QrCheckoutSession(
     val qrImage: String? = null
 ) {
     val isPaid: Boolean get() = status == "paid"
-    val isPending: Boolean get() = status == "creating" || status == "awaiting_payment"
+    val isPending: Boolean get() = status in setOf("creating", "awaiting_payment", "processing", "cancel_requested")
 }
 
 data class Order(
@@ -65,5 +60,6 @@ data class Order(
     val items: List<CartItem>,
     val total: Double,
     val paymentMethod: PaymentMethod? = null,
-    val paymentStatus: PaymentStatus? = null
+    val paymentStatus: PaymentStatus? = null,
+    val manualQrRevision: String? = null
 )

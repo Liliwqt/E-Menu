@@ -78,7 +78,7 @@ data class OrderLogItem(
             quantity = cartItem.quantity,
             // Use the size-adjusted price stored in CartItem
             price = cartItem.price,
-            subtotal = cartItem.price * cartItem.quantity
+            subtotal = cartItem.subtotal
         )
     }
 }

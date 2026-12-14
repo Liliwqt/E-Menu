@@ -5,7 +5,6 @@ import com.example.androidkiosk.model.MenuItem
 import com.example.androidkiosk.model.Order
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -96,66 +95,6 @@ class MenuNavigationTest {
         )
     }
 
-    // ── confirmation ─────────────────────────────────────────────────────────────────────────
-    @Test
-    fun `a confirmation refuses to be popped`() {
-        val paying = MenuNavigation.push(
-            MenuNavigation.push(MenuNavigation.MenuState(), MenuNavigation.Stage.Cart),
-            MenuNavigation.Stage.QrPayment(order)
-        )
-        val confirmed = MenuNavigation.confirm(paying, order, MenuNavigation.Method.QR)
-
-        assertNotNull(confirmed)
-        assertNull(MenuNavigation.pop(confirmed!!))
-        assertFalse(MenuNavigation.canPop(confirmed))
-        // And Back is swallowed rather than exiting, so Done is the only way out.
-        assertEquals(
-            MenuNavigation.BackAction.CONSUME,
-            MenuNavigation.backAction(confirmed, emptyCart)
-        )
-    }
-
-    @Test
-    fun `the confirmation keeps its payment stage underneath`() {
-        val paying = MenuNavigation.push(
-            MenuNavigation.push(MenuNavigation.MenuState(), MenuNavigation.Stage.Cart),
-            MenuNavigation.Stage.CounterPayment(order)
-        )
-        val confirmed = MenuNavigation.confirm(paying, order, MenuNavigation.Method.COUNTER)!!
-
-        assertEquals(MenuNavigation.Stage.CounterPayment(order), confirmed.top)
-        assertTrue(confirmed.hasOverlay)
-    }
-
-    @Test
-    fun `confirming is rejected when the matching payment stage is not showing`() {
-        val atMenu = MenuNavigation.MenuState()
-
-        assertNull(MenuNavigation.confirm(atMenu, order, MenuNavigation.Method.QR))
-        assertNull(MenuNavigation.confirm(atMenu, order, MenuNavigation.Method.COUNTER))
-    }
-
-    @Test
-    fun `confirming the wrong method is rejected`() {
-        val paying = MenuNavigation.push(
-            MenuNavigation.MenuState(), MenuNavigation.Stage.CounterPayment(order)
-        )
-
-        assertNull(MenuNavigation.confirm(paying, order, MenuNavigation.Method.QR))
-    }
-
-    @Test
-    fun `dismissing a confirmation returns to the payment stage, not the menu`() {
-        val paying = MenuNavigation.push(
-            MenuNavigation.push(MenuNavigation.MenuState(), MenuNavigation.Stage.Cart),
-            MenuNavigation.Stage.QrPayment(order)
-        )
-        val confirmed = MenuNavigation.confirm(paying, order, MenuNavigation.Method.QR)!!
-        val afterDone = confirmed.copy(confirmation = null)
-
-        assertEquals(MenuNavigation.Stage.QrPayment(order), afterDone.top)
-    }
-
     // ── push hygiene ─────────────────────────────────────────────────────────────────────────
     @Test
     fun `pushing the stage already on top is a no-op`() {
@@ -164,14 +103,6 @@ class MenuNavigationTest {
         val again = MenuNavigation.push(state, MenuNavigation.Stage.Cart)
 
         assertEquals(1, again.stack.size)
-    }
-
-    @Test
-    fun `pushing while a confirmation shows is ignored`() {
-        val paying = MenuNavigation.push(MenuNavigation.MenuState(), MenuNavigation.Stage.QrPayment(order))
-        val confirmed = MenuNavigation.confirm(paying, order, MenuNavigation.Method.QR)!!
-
-        assertEquals(confirmed, MenuNavigation.push(confirmed, MenuNavigation.Stage.Cart))
     }
 
     @Test

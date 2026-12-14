@@ -78,6 +78,8 @@ android {
             jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_11)
         }
     }
+    // Compile portable UI with the Android host until a second Compose target is enabled.
+    sourceSets["main"].kotlin.directories.add("../shared-ui/src/commonMain/kotlin")
     buildFeatures {
         compose = true
         buildConfig = true
@@ -89,6 +91,7 @@ ksp {
 }
 
 dependencies {
+    implementation(project(":shared"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.viewmodel.ktx)
     implementation(libs.androidx.activity.compose)

@@ -15,7 +15,9 @@ import androidx.compose.ui.test.onRoot
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.androidkiosk.model.MenuItem
 import com.example.androidkiosk.model.Order
+import com.example.androidkiosk.model.QrCheckoutSession
 import com.example.androidkiosk.model.SizeOption
+import com.example.androidkiosk.ui.menu.checkout.QrCheckoutState
 import com.example.androidkiosk.ui.theme.AndroidDeviceTheme
 import org.junit.Rule
 import org.junit.Test
@@ -139,9 +141,18 @@ class DeviceUxScreenshotsTest {
             Harness {
                 QRPaymentOverlay(
                     order = order,
-                    isSubmitting = false,
-                    isComplete = true,
-                    onPaid = {},
+                    state = QrCheckoutState.Paid(
+                        order = order,
+                        session = QrCheckoutSession(
+                            orderId = order.id,
+                            orderNumber = order.orderNumber,
+                            total = order.total,
+                            status = "paid",
+                            expiresAt = 0L
+                        )
+                    ),
+                    onRetry = {},
+                    onRequestCancel = {},
                     onDismiss = {}
                 )
             }

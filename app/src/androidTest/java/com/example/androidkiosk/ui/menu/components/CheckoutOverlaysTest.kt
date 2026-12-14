@@ -1,5 +1,8 @@
 package com.example.androidkiosk.ui.menu.components
 
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.material3.MaterialTheme
@@ -16,7 +19,9 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.example.androidkiosk.model.MenuItem
 import com.example.androidkiosk.model.Order
+import com.example.androidkiosk.model.QrCheckoutSession
 import com.example.androidkiosk.model.SizeOption
+import com.example.androidkiosk.ui.menu.checkout.QrCheckoutState
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -33,26 +38,46 @@ class CheckoutOverlaysTest {
         total = 125.0
     )
 
+    private val qrImage = "data:image/png;base64," +
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Zl1sAAAAASUVORK5CYII="
+
+    private fun awaitingState() = QrCheckoutState.AwaitingPayment(
+        order = order,
+        qrImage = qrImage,
+        expiresAt = 99_999L
+    )
+
+    private fun paidState() = QrCheckoutState.Paid(
+        order = order,
+        session = QrCheckoutSession(
+            orderId = order.id,
+            orderNumber = order.orderNumber,
+            total = order.total,
+            status = "paid",
+            expiresAt = 0L
+        )
+    )
+
     @Test
-    fun qrRendersDynamicProviderCodeWithoutManualPaidAction() {
-        var reports = 0
+    fun qrAwaitingRendersVerifiedScanActions() {
+        var cancels = 0
         composeRule.setContent {
             MaterialTheme {
                 QRPaymentOverlay(
                     order = order,
-                    isSubmitting = false,
-                    isComplete = false,
-                    qrImage = "data:image/png;base64,cXJwaA==",
-                    paymentStatus = "awaiting_payment",
-                    onPaid = { reports++ },
+                    state = awaitingState(),
+                    onRetry = {},
+                    onRequestCancel = { cancels++ },
                     onDismiss = {}
                 )
             }
         }
 
         composeRule.onNodeWithContentDescription("QR Ph code for order 8FB46CB1").assertExists()
+        composeRule.onNodeWithText("Scan with GCash or any QR Ph-compatible banking app.").assertExists()
         composeRule.onNodeWithText("Waiting for verified payment…").assertExists()
-        composeRule.runOnIdle { assertEquals(0, reports) }
+        composeRule.onNodeWithContentDescription("Cancel QR payment").performClick()
+        composeRule.runOnIdle { assertEquals(1, cancels) }
     }
 
     @Test
@@ -72,6 +97,36 @@ class CheckoutOverlaysTest {
 
         composeRule.onNodeWithText("SUBMIT ORDER").performClick().assertIsNotEnabled()
         composeRule.runOnIdle { assertEquals(1, submissions) }
+    }
+
+    @Test
+    fun uncertainCounterSubmissionBlocksBackAndCloseButAllowsSameOrderRetry() {
+        lateinit var dispatcher: OnBackPressedDispatcher
+        var dismissals = 0
+        var retries = 0
+        composeRule.setContent {
+            dispatcher = checkNotNull(LocalOnBackPressedDispatcherOwner.current).onBackPressedDispatcher
+            BackHandler { dismissals++ }
+            MaterialTheme {
+                CounterPaymentOverlay(
+                    order = order,
+                    isSubmitting = false,
+                    isComplete = false,
+                    mayBePending = true,
+                    errorMessage = "Ask staff to check #8FB46CB1.",
+                    onSubmit = { retries++ },
+                    onDismiss = { dismissals++ }
+                )
+            }
+        }
+        composeRule.runOnIdle { dispatcher.onBackPressed() }
+        composeRule.onNodeWithContentDescription("Close").assertIsNotEnabled()
+        composeRule.onNodeWithText("Ask staff to check #8FB46CB1.").assertExists()
+        composeRule.onNodeWithText("Retry this order").performClick()
+        composeRule.runOnIdle {
+            assertEquals(0, dismissals)
+            assertEquals(1, retries)
+        }
     }
 
     @Test
@@ -107,22 +162,23 @@ class CheckoutOverlaysTest {
     }
 
     @Test
-    fun firebaseFailureShowsRetryAction() {
+    fun qrFailureShowsRetryAction() {
+        var retries = 0
         composeRule.setContent {
             MaterialTheme {
                 QRPaymentOverlay(
                     order = order,
-                    isSubmitting = false,
-                    isComplete = false,
-                    errorMessage = "Check the connection and try again.",
-                    onPaid = {},
+                    state = QrCheckoutState.Failed(order, "QR Ph is unavailable.", canRetry = true),
+                    onRetry = { retries++ },
+                    onRequestCancel = {},
                     onDismiss = {}
                 )
             }
         }
 
         composeRule.onNodeWithText("QR payment unavailable").assertExists()
-        composeRule.onNodeWithText("Try again").assertExists()
+        composeRule.onNodeWithText("Try again").performClick()
+        composeRule.runOnIdle { assertEquals(1, retries) }
     }
 
     @Test
@@ -167,9 +223,9 @@ class CheckoutOverlaysTest {
             MaterialTheme {
                 QRPaymentOverlay(
                     order = order,
-                    isSubmitting = false,
-                    isComplete = true,
-                    onPaid = {},
+                    state = paidState(),
+                    onRetry = {},
+                    onRequestCancel = {},
                     onDismiss = { dismissals++ }
                 )
             }
@@ -217,9 +273,9 @@ class CheckoutOverlaysTest {
             MaterialTheme {
                 QRPaymentOverlay(
                     order = order,
-                    isSubmitting = false,
-                    isComplete = true,
-                    onPaid = {},
+                    state = paidState(),
+                    onRetry = {},
+                    onRequestCancel = {},
                     onDismiss = { dismissals++ }
                 )
             }
@@ -251,14 +307,14 @@ class CheckoutOverlaysTest {
     }
 
     @Test
-    fun qrSuccessConfirmationKeepsPaymentVerificationCopy() {
+    fun qrSuccessConfirmationKeepsVerifiedPaymentCopy() {
         composeRule.setContent {
             MaterialTheme {
                 QRPaymentOverlay(
                     order = order,
-                    isSubmitting = false,
-                    isComplete = true,
-                    onPaid = {},
+                    state = paidState(),
+                    onRetry = {},
+                    onRequestCancel = {},
                     onDismiss = {}
                 )
             }
@@ -266,6 +322,26 @@ class CheckoutOverlaysTest {
 
         composeRule.onNodeWithText(
             "PayMongo confirmed this QR Ph payment. Your order has been sent to the branch."
+        ).assertExists()
+    }
+
+    @Test
+    fun qrCancellationPendingDisablesCloseAndKeepsPaymentOpen() {
+        composeRule.setContent {
+            MaterialTheme {
+                QRPaymentOverlay(
+                    order = order,
+                    state = QrCheckoutState.CancelPending(order),
+                    onRetry = {},
+                    onRequestCancel = {},
+                    onDismiss = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithContentDescription("Cancel QR payment").assertIsNotEnabled()
+        composeRule.onNodeWithText(
+            "Cancellation requested. Waiting for PayMongo to confirm the outcome. Please keep this screen open."
         ).assertExists()
     }
 

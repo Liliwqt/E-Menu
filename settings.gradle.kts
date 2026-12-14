@@ -25,4 +25,8 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "Menu Application"
-include(":app")
+include(":app", ":shared")
+// Android-only builds can still run from their existing offline cache.
+if (providers.gradleProperty("composeTargets").orNull == "true") {
+    include(":shared-ui")
+}

@@ -5,6 +5,7 @@ import com.example.androidkiosk.data.local.dao.MenuItemDao
 import com.example.androidkiosk.data.local.entity.MenuItemEntity
 import com.example.androidkiosk.domain.repository.MenuRepository
 import com.example.androidkiosk.model.CategoryWithItems
+import com.example.androidkiosk.model.ManualPaymentQr
 import com.example.androidkiosk.model.MenuItem
 import com.google.firebase.database.DataSnapshot
 import com.google.firebase.database.DatabaseError
@@ -79,6 +80,24 @@ class MenuRepositoryImpl @Inject constructor(
         inventoryRef.addValueEventListener(listener)
         awaitClose { inventoryRef.removeEventListener(listener) }
     }
+
+    override fun observeManualPaymentQr(): Flow<ManualPaymentQr?> =
+        authManager.authorizationState.flatMapLatest { authorization ->
+            if (!authorization.isAuthorized) flowOf(null) else callbackFlow {
+                val reference = database.getReference("${branchPathProvider.branchPath}/manualPaymentQr")
+                val listener = object : ValueEventListener {
+                    override fun onDataChange(snapshot: DataSnapshot) {
+                        trySend(ManualPaymentQr.fromValue(snapshot.value))
+                    }
+                    override fun onCancelled(error: DatabaseError) {
+                        trySend(null) // Never keep an unreadable payment destination visible.
+                        Timber.w("Manual QR is unavailable: %s", error.code)
+                    }
+                }
+                reference.addValueEventListener(listener)
+                awaitClose { reference.removeEventListener(listener) }
+            }
+        }
 
     override suspend fun refresh() {
         check(authManager.authorizationState.value.isAuthorized) { "Device is not registered" }

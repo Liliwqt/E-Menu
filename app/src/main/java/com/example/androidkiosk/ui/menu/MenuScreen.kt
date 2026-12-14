@@ -2,6 +2,11 @@
 
 package com.example.androidkiosk.ui.menu
 
+import com.touch.ordering.Cart
+import com.touch.ordering.menuSections
+import com.touch.ordering.CheckoutDraft
+import com.touch.ordering.MenuQuantityRules
+import com.touch.ordering.ui.CartSummaryButton
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -15,11 +20,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -43,7 +48,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.Remove
-import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -80,14 +84,12 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import coil3.compose.AsyncImage
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalDensity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import com.example.androidkiosk.R
@@ -102,7 +104,7 @@ import com.example.androidkiosk.model.CategoryWithItems
 import com.example.androidkiosk.model.MenuItem
 import com.example.androidkiosk.model.Order
 import com.example.androidkiosk.model.PaymentMethod
-import com.example.androidkiosk.model.PaymentStatus
+import com.example.androidkiosk.ui.menu.checkout.QrCheckoutState
 import com.example.androidkiosk.ui.menu.components.AdminPinDialog
 import com.example.androidkiosk.ui.menu.components.ConfirmCartExitOverlay
 import com.example.androidkiosk.ui.menu.components.CategoryPageContent
@@ -121,7 +123,6 @@ import com.example.androidkiosk.ui.menu.components.categoryIcon
 import androidx.compose.material3.VerticalDivider
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.util.Locale
 
 /** Enum to track UI mode: current vertical design, horizontal slide, or portrait design */
 enum class UIMode {
@@ -151,9 +152,14 @@ fun MenuScreen(
     val cartItems by viewModel.cartItems.collectAsState()
     val inventoryStock by viewModel.inventoryStock.collectAsState()
     val submissionState by viewModel.submissionState.collectAsState()
+    val qrCheckoutState by viewModel.qrCheckoutState.collectAsState()
+    val manualPaymentQr by viewModel.manualPaymentQr.collectAsState()
+    val subscriptionEndAt by viewModel.subscriptionEndAt.collectAsState()
+    val manualOrderingAvailable = (subscriptionEndAt ?: 0L) > System.currentTimeMillis()
     val authorizationState by viewModel.authorizationState.collectAsState()
-    val isAuthorized = authorizationState.isAuthorized
-    val lifecycleNotice by viewModel.lifecycleNotice.collectAsState()
+    val direct = submissionState.direct
+    val deviceChanged = direct != null && direct.uid != authorizationState.uid
+    val isAuthorized = authorizationState.isAuthorized && !deviceChanged
 
     val deviceConfiguration = LocalConfiguration.current
     val isTablet = MenuLayoutPolicy.isTablet(deviceConfiguration.smallestScreenWidthDp)
@@ -175,18 +181,24 @@ fun MenuScreen(
     // Asks before Back discards a cart the customer has already built.
     var showExitConfirmation by remember { mutableStateOf(false) }
 
-    val currentOrder: Order? = (navState.top as? MenuNavigation.Stage.QrPayment)?.order
-        ?: (navState.top as? MenuNavigation.Stage.CounterPayment)?.order
-        ?: (navState.top as? MenuNavigation.Stage.PaymentMethod)?.order
-
-    LaunchedEffect(isAuthorized) {
+    // Composition and the overlay stack can be recreated while a request is unresolved.
+    // Only the submitting device may resume it, and only with the original order.
+    LaunchedEffect(isAuthorized, direct) {
         if (!isAuthorized) {
             navState = MenuNavigation.dismissAll()
             showExitConfirmation = false
+        } else if (direct != null) {
+            val top = navState.top
+            if (top !is MenuNavigation.Stage.ManualQrPayment && top !is MenuNavigation.Stage.CounterPayment) {
+                val stage = direct.qr?.let { MenuNavigation.Stage.ManualQrPayment(direct.order, it) }
+                    ?: MenuNavigation.Stage.CounterPayment(direct.order)
+                navState = MenuNavigation.MenuState(listOf(stage))
+            }
         }
     }
 
     fun closeTopStage() {
+        if (viewModel.submissionState.value.direct != null) return
         MenuNavigation.pop(navState)?.let { navState = it }
     }
 
@@ -225,9 +237,21 @@ fun MenuScreen(
     // use this app on their own phones; an empty cart still exits freely, a full one asks
     // first, and the customer can always leave via the dialog's "Leave anyway".
     BackHandler {
+        val qrStage = navState.top as? MenuNavigation.Stage.QrPayment
+        if (qrStage != null) {
+            when (qrCheckoutState) {
+                is QrCheckoutState.Active -> viewModel.cancelQrPayment(qrStage.order)
+                is QrCheckoutState.Paid -> Unit
+                else -> if (viewModel.cancelQrPayment(qrStage.order)) {
+                    closeTopStage()
+                    viewModel.resetOrderFlow()
+                }
+            }
+            return@BackHandler
+        }
+        if (viewModel.submissionState.value.direct != null) return@BackHandler
         when (MenuNavigation.backAction(navState, cartItems)) {
             MenuNavigation.BackAction.POP -> closeTopStage()
-            MenuNavigation.BackAction.CONSUME -> Unit // a confirmation is showing; Done is the only exit
             MenuNavigation.BackAction.CONFIRM_EXIT -> showExitConfirmation = true
             MenuNavigation.BackAction.EXIT -> activity?.finish()
         }
@@ -296,9 +320,6 @@ fun MenuScreen(
             Scaffold(
                 containerColor = Color.Transparent,
                 modifier = Modifier.fillMaxSize(),
-                topBar = {
-                    if (isAuthorized) com.example.androidkiosk.ui.menu.components.LifecycleNotice(lifecycleNotice)
-                },
                 bottomBar = {
                     if (isAuthorized && selectedUIMode != null && !isLoading && errorMessage == null) {
                         CartSummaryBar(
@@ -311,7 +332,9 @@ fun MenuScreen(
                 when {
                     !isAuthorized -> DeviceRegistrationScreen(
                         uid = authorizationState.uid,
-                        message = when (authorizationState.status) {
+                        message = if (deviceChanged && authorizationState.isAuthorized) {
+                            "An order is waiting on the original device registration. Ask staff for help."
+                        } else when (authorizationState.status) {
                             DeviceRegistrationStatus.ERROR -> authorizationState.errorMessage
                             DeviceRegistrationStatus.AUTHENTICATING -> "Checking device registration…"
                             else -> null
@@ -429,12 +452,15 @@ fun MenuScreen(
             if (isAuthorized) {
                 PaymentMethodOverlay(
                     order = stage.order,
+                    manualQrAvailable = manualPaymentQr != null && manualOrderingAvailable,
                     onDismiss = { closeTopStage() },
                     onMethodSelected = { paymentMethod ->
                         navState = MenuNavigation.push(
                             navState,
                             when (paymentMethod) {
                                 PaymentMethod.QR_CODE -> MenuNavigation.Stage.QrPayment(stage.order)
+                                PaymentMethod.MANUAL_QR -> manualPaymentQr?.let { MenuNavigation.Stage.ManualQrPayment(stage.order, it) }
+                                    ?: return@PaymentMethodOverlay
                                 PaymentMethod.COUNTER -> MenuNavigation.Stage.CounterPayment(stage.order)
                             }
                         )
@@ -445,21 +471,35 @@ fun MenuScreen(
 
         (navState.top as? MenuNavigation.Stage.QrPayment)?.let { stage ->
             if (isAuthorized) {
-                LaunchedEffect(stage.order.id) { viewModel.startQrPayment(stage.order) }
+                LaunchedEffect(stage.order.id) {
+                    viewModel.startQrPayment(stage.order)
+                }
                 QRPaymentOverlay(
                     order = stage.order,
-                    isSubmitting = submissionState.isSubmitting,
-                    // A confirmation is never dismissed by Back; MenuNavigation tracks it
-                    // separately so the payment stage underneath stays intact.
-                    isComplete = submissionState.isComplete,
-                    errorMessage = submissionState.errorMessage,
-                    qrImage = submissionState.qrImage,
-                    paymentStatus = submissionState.paymentStatus,
-                    expiresAt = submissionState.expiresAt,
-                    onPaid = { viewModel.startQrPayment(stage.order) },
+                    state = qrCheckoutState,
+                    onRetry = { viewModel.startQrPayment(stage.order) },
+                    onRequestCancel = { viewModel.cancelQrPayment(stage.order) },
                     onDismiss = {
                         navState = MenuNavigation.dismissAll()
-                        viewModel.cancelQrPayment(stage.order.id)
+                        viewModel.resetOrderFlow()
+                    }
+                )
+            }
+        }
+
+        (navState.top as? MenuNavigation.Stage.ManualQrPayment)?.let { stage ->
+            if (isAuthorized) {
+                com.example.androidkiosk.ui.menu.components.ManualQrPaymentOverlay(
+                    order = stage.order,
+                    qr = stage.qr,
+                    isCurrent = manualPaymentQr?.revision == stage.qr.revision && manualOrderingAvailable,
+                    state = submissionState,
+                    onReportPaid = { viewModel.reportManualQrPayment(stage.order, stage.qr) },
+                    onPayLater = { viewModel.submitOrder(stage.order) },
+                    onBack = { closeTopStage() },
+                    onDone = {
+                        navState = MenuNavigation.dismissAll()
+                        viewModel.resetOrderFlow()
                     }
                 )
             }
@@ -471,17 +511,16 @@ fun MenuScreen(
                     order = stage.order,
                     isSubmitting = submissionState.isSubmitting,
                     isComplete = submissionState.isComplete,
+                    mayBePending = submissionState.pendingDirect != null,
                     errorMessage = submissionState.errorMessage,
                     onSubmit = {
-                        viewModel.submitOrder(
-                            stage.order,
-                            PaymentMethod.COUNTER,
-                            PaymentStatus.PAY_AT_COUNTER
-                        )
+                        viewModel.submitOrder(stage.order)
                     },
                     onDismiss = {
-                        navState = MenuNavigation.dismissAll()
-                        viewModel.resetOrderFlow()
+                        if (viewModel.submissionState.value.pendingDirect == null) {
+                            navState = MenuNavigation.dismissAll()
+                            viewModel.resetOrderFlow()
+                        }
                     }
                 )
             }
@@ -569,15 +608,7 @@ private fun NewHorizontalMenuContent(
 
     // Build the unified list: Best Sellers first, then remaining categories
     val allSections = remember(bestSellers, categories) {
-        val otherCategories = categories.filter {
-            it.categoryName.lowercase() != "best sellers"
-        }
-        buildList {
-            if (bestSellers.isNotEmpty()) {
-                add(CategoryWithItems("Best Sellers", bestSellers))
-            }
-            addAll(otherCategories)
-        }
+        menuSections(bestSellers, categories)
     }
 
     if (allSections.isEmpty()) return
@@ -705,15 +736,7 @@ private fun PortraitMenuContent(
 
     // Build unified category list: Best Sellers first, then the rest
     val allCategories = remember(bestSellers, categories) {
-        val otherCategories = categories.filter {
-            it.categoryName.lowercase() != "best sellers"
-        }
-        buildList {
-            if (bestSellers.isNotEmpty()) {
-                add(CategoryWithItems("Best Sellers", bestSellers))
-            }
-            addAll(otherCategories)
-        }
+        menuSections(bestSellers, categories)
     }
 
     if (allCategories.isEmpty()) return
@@ -899,15 +922,7 @@ private fun MenuContent(
 ) {
     // Build unified category list: Best Sellers first, then the rest
     val allCategories = remember(bestSellers, categories) {
-        val otherCategories = categories.filter {
-            it.categoryName.lowercase() != "best sellers"
-        }
-        buildList {
-            if (bestSellers.isNotEmpty()) {
-                add(CategoryWithItems("Best Sellers", bestSellers))
-            }
-            addAll(otherCategories)
-        }
+        menuSections(bestSellers, categories)
     }
 
     if (allCategories.isEmpty()) return
@@ -957,48 +972,18 @@ private fun CartSummaryBar(
     onViewCart: () -> Unit
 ) {
     val theme = LocalBackgroundTheme.current
-    val hasItems = cartItems.isNotEmpty()
-    val itemCount = CartPresentation.cartItemCount(cartItems)
-    val total = CartPresentation.cartTotal(cartItems)
-
-    Button(
-        onClick = onViewCart,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 12.dp)
-            .height(60.dp),
-        shape = MaterialTheme.shapes.extraLarge,
+    val summary = Cart.summary(cartItems)
+    val hasItems = summary.itemCount > 0
+    CartSummaryButton(
+        summary = summary,
+        formattedTotal = CartPresentation.formatPrice(summary.total),
         colors = ButtonDefaults.buttonColors(
             containerColor = if (hasItems) theme.buttonContainerColor else theme.surfaceOverlayColor,
             contentColor = if (hasItems) theme.buttonContentColor else theme.primaryTextColor
-        )
-    ) {
-        Icon(
-            imageVector = Icons.Default.ShoppingCart,
-            contentDescription = null,
-            modifier = Modifier.size(24.dp)
-        )
-        Spacer(modifier = Modifier.width(12.dp))
-        if (hasItems) {
-            Text(
-                text = "View cart · ${if (itemCount == 1) "1 item" else "$itemCount items"}",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold
-            )
-            Spacer(modifier = Modifier.weight(1f))
-            Text(
-                text = CartPresentation.formatPrice(total),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.ExtraBold
-            )
-        } else {
-            Text(
-                text = "View cart",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold
-            )
-        }
-    }
+        ),
+        onViewCart = onViewCart,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)
+    )
 }
 
 @Composable
@@ -1125,10 +1110,7 @@ private fun CartOverlay(
                                 items(cartItems) { item ->
                                     CartListItem(
                                         cartItem = item,
-                                        quantityLimit = MenuQuantityRules.quantityLimit(
-                                            itemStock = inventoryStock["${item.menuItem.categoryName}/${item.menuItem.id}"],
-                                            sizeKey = item.selectedSize.ifEmpty { MenuQuantityRules.DEFAULT_STOCK_SIZE }
-                                        ),
+                                        quantityLimit = item.limit(inventoryStock),
                                         onRemove = { viewModel.removeFromCart(it) },
                                         onUpdateQuantity = { cartItem, qty ->
                                             viewModel.updateQuantity(cartItem, qty)
@@ -1137,7 +1119,7 @@ private fun CartOverlay(
                                 }
                             }
                         }
-                        val total = cartItems.sumOf { it.price * it.quantity }
+                        val total = CartPresentation.cartTotal(cartItems)
 
                         HorizontalDivider(
                             thickness = 1.dp,
@@ -1149,13 +1131,13 @@ private fun CartOverlay(
                                 .background(overlayTheme.surfaceOverlayColor)
                                 .padding(20.dp)
                         ) {
-                            Row(
+                            FlowRow(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text("Total Amount", style = MaterialTheme.typography.titleMedium)
                                 Text(
-                                    "₱${String.format(Locale.getDefault(), "%.2f", total)}",
+                                    CartPresentation.formatPrice(total),
                                     style = MaterialTheme.typography.headlineSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = overlayTheme.accentColor
@@ -1168,7 +1150,7 @@ private fun CartOverlay(
                                 onClick = { proceedToCheckout() },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(56.dp),
+                                    .heightIn(min = 56.dp),
                                  shape = MaterialTheme.shapes.large,
                                 enabled = cartItems.isNotEmpty()
                             ) {
@@ -1198,62 +1180,53 @@ private fun CartListItem(
         elevation = 0.dp,
         showFocusOutline = false
     ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(10.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
         val itemTheme = LocalBackgroundTheme.current
-        AsyncImage(
-            model = ImageUrlValidator.sanitize(cartItem.menuItem.imageUrl, storageBucket)
-                ?: R.drawable.menu_item_placeholder,
-            contentDescription = null,
-            modifier = Modifier
-                .size(60.dp)
-                .clip(RoundedCornerShape(8.dp)),
-            contentScale = ContentScale.Crop,
-            error = painterResource(R.drawable.menu_item_placeholder)
-        )
-
-        Spacer(modifier = Modifier.width(12.dp))
-
-        Column(modifier = Modifier.weight(1f)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = cartItem.menuItem.name,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    CartPresentation.sizeLabel(cartItem)?.let { size ->
-                        Text(
-                            text = size,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = itemTheme.secondaryTextColor
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = CartPresentation.formatPrice(CartPresentation.lineSubtotal(cartItem)),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = itemTheme.accentColor
+        Column(Modifier.fillMaxWidth().padding(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                AsyncImage(
+                    model = ImageUrlValidator.sanitize(cartItem.menuItem.imageUrl, storageBucket)
+                        ?: R.drawable.menu_item_placeholder,
+                    contentDescription = null,
+                    modifier = Modifier
+                        .size(60.dp)
+                        .clip(RoundedCornerShape(8.dp)),
+                    contentScale = ContentScale.Crop,
+                    error = painterResource(R.drawable.menu_item_placeholder)
                 )
+
+                Spacer(modifier = Modifier.width(12.dp))
+                FlowRow(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    itemVerticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.padding(end = 8.dp)) {
+                        Text(
+                            text = cartItem.menuItem.name,
+                            fontWeight = FontWeight.Bold
+                        )
+                        CartPresentation.sizeLabel(cartItem)?.let { size ->
+                            Text(
+                                text = size,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = itemTheme.secondaryTextColor
+                            )
+                        }
+                    }
+                    Text(
+                        text = CartPresentation.formatPrice(CartPresentation.lineSubtotal(cartItem)),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = itemTheme.accentColor
+                    )
+                }
             }
-
             Spacer(modifier = Modifier.height(4.dp))
-
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                itemVerticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = "${CartPresentation.formatPrice(cartItem.price)} each",
@@ -1263,7 +1236,7 @@ private fun CartListItem(
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     val atLimit = cartItem.quantity >= quantityLimit.maxQuantity
                     // Circular neumorphic stepper and remove controls, matching the +/− buttons
@@ -1293,7 +1266,7 @@ private fun CartListItem(
 
                     Text(
                         text = "${cartItem.quantity}",
-                        modifier = Modifier.width(28.dp),
+                        modifier = Modifier.widthIn(min = 28.dp),
                         textAlign = TextAlign.Center,
                         fontWeight = FontWeight.Bold
                     )
@@ -1329,7 +1302,7 @@ private fun CartListItem(
                     ) {
                         Icon(
                             Icons.Default.Delete,
-                            contentDescription = "Remove ${cartItem.menuItem.name}",
+                            contentDescription = "Remove ${cartItem.displayName}",
                             tint = MaterialTheme.colorScheme.error,
                             modifier = Modifier.size(22.dp)
                         )
@@ -1337,7 +1310,6 @@ private fun CartListItem(
                 }
             }
         }
-    }
     }
 }
 
@@ -1350,12 +1322,12 @@ private fun CheckoutOverlay(
     onOrderConfirmed: (Order) -> Unit
 ) {
     val cartItems by viewModel.cartItems.collectAsState()
-    val keyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    val draft = remember(cartItems, customerName) { CheckoutDraft(cartItems, customerName) }
+    val nameError = draft.nameError?.takeIf { customerName.isNotEmpty() }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .imePadding()
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -1376,8 +1348,7 @@ private fun CheckoutOverlay(
                 .align(Alignment.Center)
                 .fillMaxWidth(if (isCheckoutPortrait) 0.92f else 0.5f)
                 .fillMaxHeight(
-                    if (keyboardVisible) 0.95f
-                    else if (!isCheckoutPortrait) 0.9f
+                    if (!isCheckoutPortrait) 0.9f
                     else if (cartItems.size <= 2 && checkoutConfig.fontScale < 1.5f) 0.65f
                     else 0.85f
                 )
@@ -1413,6 +1384,8 @@ private fun CheckoutOverlay(
                     value = customerName,
                     onValueChange = onCustomerNameChange,
                     label = { Text("Customer Name") },
+                    isError = nameError != null,
+                    supportingText = if (nameError != null) { { Text(nameError) } } else null,
                     singleLine = true,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1429,16 +1402,16 @@ private fun CheckoutOverlay(
                         .padding(horizontal = 20.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(cartItems) { item ->
-                        Row(
+                    items(draft.items) { item ->
+                        FlowRow(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .background(checkoutTheme.surfaceOverlayColor, RoundedCornerShape(10.dp))
                                 .padding(horizontal = 14.dp, vertical = 10.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            itemVerticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                            Column(modifier = Modifier.padding(end = 8.dp)) {
                                 Text(
                                     text = CartPresentation.displayName(item),
                                     style = MaterialTheme.typography.bodyMedium,
@@ -1459,7 +1432,7 @@ private fun CheckoutOverlay(
                         }
                     }
                 }
-                val total = cartItems.sumOf { it.price * it.quantity }
+                val total = draft.summary.total
 
                 Box(
                     modifier = Modifier
@@ -1473,7 +1446,7 @@ private fun CheckoutOverlay(
                         .background(checkoutTheme.surfaceOverlayColor)
                         .padding(20.dp)
                 ) {
-                    Row(
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -1483,7 +1456,7 @@ private fun CheckoutOverlay(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            "₱${String.format(Locale.getDefault(), "%.2f", total)}",
+                            CartPresentation.formatPrice(total),
                             style = MaterialTheme.typography.headlineMedium,
                             fontWeight = FontWeight.ExtraBold,
                             color = checkoutTheme.accentColor
@@ -1497,10 +1470,10 @@ private fun CheckoutOverlay(
                             val order = viewModel.confirmOrder(customerName)
                             onOrderConfirmed(order)
                         },
-                        enabled = customerName.isNotBlank(),
+                        enabled = draft.canConfirm,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(56.dp),
+                            .heightIn(min = 56.dp),
                         shape = MaterialTheme.shapes.large
                     ) {
                         Text("CONFIRM ORDER", fontWeight = FontWeight.Bold)

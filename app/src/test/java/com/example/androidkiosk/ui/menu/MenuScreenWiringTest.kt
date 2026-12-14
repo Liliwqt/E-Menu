@@ -1,5 +1,6 @@
 package com.example.androidkiosk.ui.menu
 
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -40,6 +41,18 @@ class MenuScreenWiringTest {
     private val strippedSource: String = Regex("""/\*.*?\*/""", RegexOption.DOT_MATCHES_ALL)
         .replace(source, "")
         .let { Regex("""//[^\n]*""").replace(it, "") }
+
+    private val paymentOverlaysSource: String = run {
+        val candidates = listOf(
+            "src/main/java/com/example/androidkiosk/ui/menu/components/PaymentOverlays.kt",
+            "app/src/main/java/com/example/androidkiosk/ui/menu/components/PaymentOverlays.kt"
+        )
+        val file = candidates.map(::File).firstOrNull(File::exists)
+            ?: throw AssertionError("PaymentOverlays.kt not found from ${File(".").absolutePath}")
+        Regex("""/\*.*?\*/""", RegexOption.DOT_MATCHES_ALL)
+            .replace(file.readText(), "")
+            .let { Regex("""//[^\n]*""").replace(it, "") }
+    }
     @Test
     fun `the boolean overlay flags are gone`() {
         // Each of these was a stage with no back behaviour. If any reappears as a plain
@@ -144,6 +157,67 @@ class MenuScreenWiringTest {
             "CheckoutOverlay must take customerName as a parameter; a private remember here " +
                 "discards a half-typed name whenever the customer closes and reopens checkout",
             Regex("""customerName:\s*String,""").containsMatchIn(strippedSource)
+        )
+    }
+
+    @Test
+    fun `the qr stage starts and renders the verified checkout module`() {
+        assertTrue(
+            "Opening the QR stage must start the verified checkout rather than reporting a " +
+                "customer-paid order",
+            Regex(
+                """LaunchedEffect\(stage\.order\.id\)\s*\{[^}]*viewModel\.startQrPayment\(stage\.order\)""",
+                RegexOption.DOT_MATCHES_ALL
+            ).containsMatchIn(strippedSource)
+        )
+        assertTrue(
+            "QRPaymentOverlay must render the module's sealed state",
+            strippedSource.contains("state = qrCheckoutState")
+        )
+        assertTrue(
+            "Closing an active QR screen must request cancellation and stay open for the provider",
+            strippedSource.contains("onRequestCancel = { viewModel.cancelQrPayment(stage.order) }")
+        )
+        assertFalse(
+            "MenuScreen must not bypass verified checkout with a customer-reported QR order",
+            strippedSource.contains("CUSTOMER_REPORTED_PAID")
+        )
+        assertFalse(
+            "MenuScreen must not call submitOrder for QR; that path is counter-only",
+            Regex("""submitOrder\(\s*stage\.order,\s*PaymentMethod\.QR_CODE""")
+                .containsMatchIn(strippedSource)
+        )
+    }
+
+    @Test
+    fun `system back routes an active qr payment through cancellation`() {
+        assertTrue(
+            "Back on an active QR payment must request cancellation, not pop the stage and " +
+                "discard the provider session",
+            Regex(
+                """is\s+QrCheckoutState\.Active\s*->\s*viewModel\.cancelQrPayment\(qrStage\.order\)"""
+            ).containsMatchIn(strippedSource)
+        )
+    }
+
+    @Test
+    fun `the qr overlay is driven by sealed state rather than loose flags`() {
+        assertTrue(
+            "QRPaymentOverlay must accept QrCheckoutState",
+            Regex(
+                """fun QRPaymentOverlay\([^)]*state:\s*QrCheckoutState""",
+                RegexOption.DOT_MATCHES_ALL
+            ).containsMatchIn(paymentOverlaysSource)
+        )
+        assertFalse(
+            "QRPaymentOverlay must not regress to isSubmitting/isComplete booleans",
+            Regex("""fun QRPaymentOverlay\([^)]*isComplete:""", RegexOption.DOT_MATCHES_ALL)
+                .containsMatchIn(paymentOverlaysSource)
+        )
+        assertFalse(
+            "The removed merchant QR and customer-paid button must stay gone",
+            paymentOverlaysSource.contains("Merchant GCash QR code") ||
+                paymentOverlaysSource.contains("I'VE PAID")
         )
     }
 }

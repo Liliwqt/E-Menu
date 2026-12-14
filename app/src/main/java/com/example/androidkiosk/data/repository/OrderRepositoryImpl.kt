@@ -1,7 +1,9 @@
 package com.example.androidkiosk.data.repository
 
+import com.touch.ordering.Cart
 import com.example.androidkiosk.BuildConfig
 import com.example.androidkiosk.admin.AuthManager
+import com.example.androidkiosk.domain.repository.OrderSubmissionException
 import com.example.androidkiosk.domain.repository.OrderRepository
 import com.example.androidkiosk.model.Order
 import com.example.androidkiosk.model.PaymentMethod
@@ -123,7 +125,8 @@ class OrderRepositoryImpl @Inject constructor(
 
     override suspend fun submitOrder(order: Order): Result<Unit> {
         return try {
-            check(order.paymentMethod == PaymentMethod.COUNTER && order.paymentStatus == PaymentStatus.PAY_AT_COUNTER) {
+            check((order.paymentMethod == PaymentMethod.COUNTER && order.paymentStatus == PaymentStatus.PAY_AT_COUNTER) ||
+                (order.paymentMethod == PaymentMethod.MANUAL_QR && order.paymentStatus == PaymentStatus.CUSTOMER_REPORTED_PAID && order.manualQrRevision != null)) {
                 "QR Ph orders must use the verified payment flow"
             }
             validateOrder(order)
@@ -151,7 +154,8 @@ class OrderRepositoryImpl @Inject constructor(
                             Json.parseToJsonElement(responseText).jsonObject["detail"]
                                 ?.jsonPrimitive?.content
                         }.getOrNull()
-                        error(detail ?: "Order service unavailable ($status). Retry with the same order.")
+                        throw OrderSubmissionException(detail ?: "Order service unavailable ($status). Retry with the same order.",
+                            mayBePending = status >= 500 || status in setOf(408, 429))
                     }
                     responseText
                 } finally {
@@ -164,6 +168,9 @@ class OrderRepositoryImpl @Inject constructor(
             }
             check(result["orderNumber"]?.jsonPrimitive?.content == order.orderNumber) {
                 "Order confirmation number did not match"
+            }
+            check(result["paymentStatus"]?.jsonPrimitive?.content == order.paymentStatus?.name) {
+                "Order payment status did not match the submission"
             }
             Timber.i("Order %s submitted through trusted checkout", order.orderNumber)
             Result.success(Unit)
@@ -192,13 +199,12 @@ class OrderRepositoryImpl @Inject constructor(
         ), orderId)
     }
 
-    override suspend fun cancelQrCheckout(orderId: String): Result<Unit> = runCatching {
+    override suspend fun cancelQrCheckout(orderId: String): Result<QrCheckoutSession> = runCatching {
         val company = branchPathProvider.companyId
         val branch = branchPathProvider.branchId
-        paymentRequest(
+        parseQrCheckout(paymentRequest(
             "/api/payments/qrph/checkouts/$orderId/cancel?companyId=$company&branchId=$branch", "POST"
-        )
-        Unit
+        ), orderId)
     }
 
     private suspend fun paymentRequest(path: String, method: String, body: String? = null) =
@@ -207,6 +213,7 @@ class OrderRepositoryImpl @Inject constructor(
             val token = authManager.idToken()
             val connection = URL(BuildConfig.ORDER_API_URL.trimEnd('/') + path).openConnection() as HttpURLConnection
             try {
+                connection.useCaches = false
                 connection.requestMethod = method
                 connection.connectTimeout = 10000
                 connection.readTimeout = 25000
@@ -223,7 +230,10 @@ class OrderRepositoryImpl @Inject constructor(
                     val detail = runCatching {
                         Json.parseToJsonElement(responseText).jsonObject["detail"]?.jsonPrimitive?.content
                     }.getOrNull()
-                    error(detail ?: "Payment service unavailable ($status)")
+                    throw com.example.androidkiosk.domain.repository.PaymentOperationException(
+                        detail ?: "Payment service unavailable ($status)",
+                        mayBePending = connection.getHeaderField("X-Payment-Operation") != "not-started"
+                    )
                 }
                 Json.parseToJsonElement(responseText).jsonObject
             } finally {
@@ -260,9 +270,10 @@ class OrderRepositoryImpl @Inject constructor(
         if (requirePaymentSelection) {
             require(order.paymentMethod != null) { "Payment method is required" }
             require(order.paymentStatus != null) { "Payment status is required" }
-            require(order.paymentMethod == PaymentMethod.COUNTER &&
-                order.paymentStatus == PaymentStatus.PAY_AT_COUNTER
-            ) { "Only Pay at Counter uses direct order submission" }
+            require((order.paymentMethod == PaymentMethod.COUNTER && order.paymentStatus == PaymentStatus.PAY_AT_COUNTER && order.manualQrRevision == null) ||
+                (order.paymentMethod == PaymentMethod.MANUAL_QR && order.paymentStatus == PaymentStatus.CUSTOMER_REPORTED_PAID &&
+                    order.manualQrRevision?.matches(Regex("[0-9a-f-]{36}")) == true)
+            ) { "Only counter payment or an unverified manual QR report uses direct submission" }
         }
         require(order.items.all { item ->
             item.menuItem.id.isNotBlank() &&
@@ -285,7 +296,7 @@ class OrderRepositoryImpl @Inject constructor(
             expected.isFinite() && expected >= 0.0 && abs(expected - item.price) < 0.005
         }) { "Order line price does not match menu pricing" }
 
-        val calculatedTotal = order.items.sumOf { it.price * it.quantity }
+        val calculatedTotal = Cart.summary(order.items).total
         require(order.total.isFinite() && order.total >= 0.0 && abs(calculatedTotal - order.total) < 0.005) {
             "Order total does not match its line items"
         }

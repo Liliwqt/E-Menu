@@ -5,50 +5,28 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.provider.MediaStore
-import android.util.Base64
 import android.widget.Toast
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
 import java.io.File
-import java.net.URL
-
-private const val MAX_QR_BYTES = 2 * 1024 * 1024
+import com.example.androidkiosk.model.QrImageData
 
 private suspend fun qrBytes(source: String): ByteArray = withContext(Dispatchers.IO) {
-    if (source.startsWith("data:")) {
-        val encoded = source.substringAfter(',', "")
-        require(encoded.isNotEmpty()) { "QR image is empty" }
-        Base64.decode(encoded, Base64.DEFAULT)
-    } else {
-        URL(source).openConnection().run {
-            connectTimeout = 10_000
-            readTimeout = 15_000
-            getInputStream().use { input ->
-                val output = ByteArrayOutputStream()
-                val buffer = ByteArray(8 * 1024)
-                while (true) {
-                    val read = input.read(buffer)
-                    if (read < 0) break
-                    require(output.size() + read <= MAX_QR_BYTES) { "QR image is too large" }
-                    output.write(buffer, 0, read)
-                }
-                output.toByteArray()
-            }
-        }
-    }.also { require(it.isNotEmpty() && it.size <= MAX_QR_BYTES) { "Invalid QR image" } }
+    QrImageData.decode(source)
 }
 
 suspend fun saveQrImage(context: Context, source: String, orderNumber: String) {
     runCatching {
         val bytes = qrBytes(source)
-        val name = "TouchOrders-$orderNumber-QR.png"
+        val extension = if (source.startsWith("data:image/jpeg;")) "jpg" else "png"
+        val mime = if (extension == "jpg") "image/jpeg" else "image/png"
+        val name = "TouchOrders-$orderNumber-QR.$extension"
         withContext(Dispatchers.IO) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val values = ContentValues().apply {
                     put(MediaStore.Images.Media.DISPLAY_NAME, name)
-                    put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                    put(MediaStore.Images.Media.MIME_TYPE, mime)
                     put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/TouchOrders")
                     put(MediaStore.Images.Media.IS_PENDING, 1)
                 }
@@ -69,11 +47,12 @@ suspend fun shareQrImage(context: Context, source: String, orderNumber: String) 
     runCatching {
         val bytes = qrBytes(source)
         val directory = File(context.cacheDir, "shared_qr").apply { mkdirs() }
-        val file = File(directory, "TouchOrders-$orderNumber-QR.png")
+        val extension = if (source.startsWith("data:image/jpeg;")) "jpg" else "png"
+        val file = File(directory, "TouchOrders-$orderNumber-QR.$extension")
         withContext(Dispatchers.IO) { file.writeBytes(bytes) }
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
         context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
-            type = "image/png"
+            type = if (extension == "jpg") "image/jpeg" else "image/png"
             putExtra(Intent.EXTRA_STREAM, uri)
             putExtra(Intent.EXTRA_TEXT, "QR Ph payment for order #$orderNumber")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)

@@ -21,5 +21,12 @@ interface OrderRepository {
         Result.failure(UnsupportedOperationException("Verified QR Ph is unavailable"))
     suspend fun getQrCheckout(orderId: String): Result<QrCheckoutSession> =
         Result.failure(UnsupportedOperationException("Verified QR Ph is unavailable"))
-    suspend fun cancelQrCheckout(orderId: String): Result<Unit> = Result.success(Unit)
+    suspend fun cancelQrCheckout(orderId: String): Result<QrCheckoutSession> =
+        Result.failure(UnsupportedOperationException("Payment cancellation is unavailable"))
 }
+
+/** An explicit server refusal can prove no checkout started; a timeout cannot. */
+class PaymentOperationException(message: String, val mayBePending: Boolean = true) : IllegalStateException(message)
+
+/** A server rejection can permit cart corrections; an uncertain response must keep its identity. */
+class OrderSubmissionException(message: String, val mayBePending: Boolean = true) : IllegalStateException(message)

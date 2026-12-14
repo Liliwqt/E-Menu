@@ -38,41 +38,29 @@ object MenuNavigation {
         /** GCash: order is created but not yet submitted. */
         data class QrPayment(val order: Order) : Stage
 
+        data class ManualQrPayment(val order: Order, val qr: com.example.androidkiosk.model.ManualPaymentQr) : Stage
+
         /** Pay at counter: order is created but not yet submitted. */
         data class CounterPayment(val order: Order) : Stage
     }
 
     /**
-     * A completed payment confirmation, shown *instead of* [Stage.QrPayment] /
-     * [Stage.CounterPayment] rather than pushed on top of them.
+     * The whole flow state: the overlay stack.
      *
-     * It is separate from [Stage] because it has different navigation rules: system Back must
-     * not dismiss it, so it is not something [pop] may ever remove.
-     */
-    data class Confirmation(val order: Order, val method: Method)
-
-    /** Which payment the confirmation belongs to. */
-    enum class Method { QR, COUNTER }
-
-    /**
-     * The whole flow state: an overlay stack plus an optional confirmation.
-     *
-     * A confirmation implies its underlying payment stage, so [from] rebuilds that stage when
-     * constructing the state. Keeping them separate lets the confirmation refuse to pop without
-     * the payment stage underneath also becoming un-back-able.
+     * The menu is the empty stack. A stack cannot represent an impossible confirmation without
+     * its underlying payment stage, because there is no separate confirmation state anymore.
      */
     data class MenuState(
-        val stack: List<Stage> = emptyList(),
-        val confirmation: Confirmation? = null
+        val stack: List<Stage> = emptyList()
     ) {
-        /** The stage that is currently on screen, ignoring any confirmation. */
+        /** The stage that is currently on screen. */
         val top: Stage? get() = stack.lastOrNull()
 
         /** True when nothing is open — the plain menu is showing. */
-        val isAtMenu: Boolean get() = stack.isEmpty() && confirmation == null
+        val isAtMenu: Boolean get() = stack.isEmpty()
 
-        /** True when any overlay, including the confirmation, is visible. */
-        val hasOverlay: Boolean get() = stack.isNotEmpty() || confirmation != null
+        /** True when any overlay is visible. */
+        val hasOverlay: Boolean get() = stack.isNotEmpty()
     }
 
     /**
@@ -82,44 +70,24 @@ object MenuNavigation {
      * cannot open two carts.
      */
     fun push(state: MenuState, stage: Stage): MenuState {
-        if (state.confirmation != null) return state
         if (state.top == stage) return state
         return state.copy(stack = state.stack + stage)
     }
 
     /**
      * Removes the top stage, or null when there is nothing to pop.
-     *
-     * A visible confirmation never pops — the customer must press "Done / Next customer" so the
-     * next customer starts from a known state.
      */
     fun pop(state: MenuState): MenuState? {
-        if (state.confirmation != null) return null
         if (state.stack.isEmpty()) return null
         return state.copy(stack = state.stack.dropLast(1))
     }
 
     /** True when [pop] would succeed. */
     fun canPop(state: MenuState): Boolean =
-        state.confirmation == null && state.stack.isNotEmpty()
+        state.stack.isNotEmpty()
 
     /** Clears every stage, returning to the plain menu. */
     fun dismissAll(): MenuState = MenuState()
-
-    /**
-     * Raises the payment confirmation for a payment stage that is already on top.
-     *
-     * Returns null when [state] is not showing that payment, which is a programming error
-     * rather than something the customer can cause.
-     */
-    fun confirm(state: MenuState, order: Order, method: Method): MenuState? {
-        val expected: Stage = when (method) {
-            Method.QR -> Stage.QrPayment(order)
-            Method.COUNTER -> Stage.CounterPayment(order)
-        }
-        if (state.top != expected) return null
-        return state.copy(confirmation = Confirmation(order, method))
-    }
 
     /**
      * What Back should do, given the current state and whether the cart has contents.
@@ -132,9 +100,6 @@ object MenuNavigation {
     enum class BackAction {
         /** Close the top overlay and return to the one beneath it. */
         POP,
-
-        /** A confirmation is showing: swallow Back so the customer must press Done. */
-        CONSUME,
 
         /** At the plain menu with a non-empty cart: ask before discarding the order. */
         CONFIRM_EXIT,
@@ -150,7 +115,6 @@ object MenuNavigation {
      * of Compose.
      */
     fun backAction(state: MenuState, cartItems: List<CartItem>): BackAction = when {
-        state.confirmation != null -> BackAction.CONSUME
         state.stack.isNotEmpty() -> BackAction.POP
         cartItems.isEmpty() -> BackAction.EXIT
         else -> BackAction.CONFIRM_EXIT

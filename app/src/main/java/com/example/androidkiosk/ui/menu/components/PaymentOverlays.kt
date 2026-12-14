@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredHeight
 import androidx.compose.foundation.layout.size
@@ -69,7 +70,10 @@ import com.example.androidkiosk.model.PaymentMethod
 import com.example.androidkiosk.ui.animation.MotionTokens
 import com.example.androidkiosk.ui.menu.CartPresentation
 import com.example.androidkiosk.ui.theme.LocalBackgroundTheme
-import coil3.compose.AsyncImage
+import android.graphics.BitmapFactory
+import androidx.compose.ui.graphics.asImageBitmap
+import com.example.androidkiosk.model.QrImageData
+import com.example.androidkiosk.ui.menu.checkout.QrCheckoutState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -83,7 +87,8 @@ import java.util.Locale
 fun PaymentMethodOverlay(
     order: Order,
     onDismiss: () -> Unit,
-    onMethodSelected: (PaymentMethod) -> Unit
+    onMethodSelected: (PaymentMethod) -> Unit,
+    manualQrAvailable: Boolean = false
 ) {
     var isVisible by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -214,7 +219,7 @@ fun PaymentMethodOverlay(
                                 verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
                                 PaymentOptionCard(
-                                    modifier = Modifier.fillMaxWidth().height(120.dp),
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp),
                                     icon = Icons.Default.QrCode2,
                                     title = "QR Ph payment",
                                     subtitle = "Exact amount · GCash and supported bank apps",
@@ -227,8 +232,16 @@ fun PaymentMethodOverlay(
                                         }
                                     }
                                 )
+                                if (manualQrAvailable) PaymentOptionCard(
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp),
+                                    icon = Icons.Default.QrCode2,
+                                    title = "Manual QR",
+                                    subtitle = "Pay now or later · staff verifies payment",
+                                    accentColor = MaterialTheme.colorScheme.secondary,
+                                    onClick = { onMethodSelected(PaymentMethod.MANUAL_QR) }
+                                )
                                 PaymentOptionCard(
-                                    modifier = Modifier.fillMaxWidth().height(120.dp),
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp),
                                     icon = Icons.Default.Storefront,
                                     title = "Pay at Counter",
                                     subtitle = "Pay with cash or card at the counter",
@@ -262,6 +275,14 @@ fun PaymentMethodOverlay(
                                         onMethodSelected(PaymentMethod.QR_CODE)
                                     }
                                 }
+                            )
+                            if (manualQrAvailable) PaymentOptionCard(
+                                modifier = Modifier.weight(1f),
+                                icon = Icons.Default.QrCode2,
+                                title = "Manual QR",
+                                subtitle = "Pay now or later · staff verifies payment",
+                                accentColor = MaterialTheme.colorScheme.secondary,
+                                onClick = { onMethodSelected(PaymentMethod.MANUAL_QR) }
                             )
                             PaymentOptionCard(
                                 modifier = Modifier.weight(1f),
@@ -328,7 +349,7 @@ private fun PaymentOptionCard(
     ) {
         if (LocalConfiguration.current.orientation == Configuration.ORIENTATION_PORTRAIT) {
             Row(
-                modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp).padding(horizontal = 16.dp, vertical = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(16.dp)
             ) {
@@ -395,26 +416,45 @@ private fun PaymentOptionCard(
 @Composable
 fun QRPaymentOverlay(
     order: Order,
-    isSubmitting: Boolean,
-    isComplete: Boolean,
-    errorMessage: String? = null,
-    qrImage: String? = null,
-    paymentStatus: String? = null,
-    expiresAt: Long = 0L,
-    onPaid: () -> Unit,
+    state: QrCheckoutState,
+    onRetry: () -> Unit,
+    onRequestCancel: () -> Unit,
     onDismiss: () -> Unit
 ) {
     var isVisible by remember { mutableStateOf(false) }
     var donePending by remember(order.id) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val awaiting = state as? QrCheckoutState.AwaitingPayment
+    val qrImage = awaiting?.qrImage
+    val qrBitmap = remember(qrImage) {
+        qrImage?.let { source -> runCatching {
+            val bytes = QrImageData.decode(source)
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            require(bounds.outWidth in 1..2048 && bounds.outHeight in 1..2048)
+            requireNotNull(BitmapFactory.decodeByteArray(bytes, 0, bytes.size)).asImageBitmap()
+        }.getOrNull() }
+    }
+    val isPaid = state is QrCheckoutState.Paid
+    val isCancelPending = state is QrCheckoutState.CancelPending
+    val isActive = state is QrCheckoutState.Active
+    val errorMessage = when (state) {
+        is QrCheckoutState.Failed -> state.message
+        is QrCheckoutState.Closed -> state.message
+        else -> null
+    }
+    val canRetry = state is QrCheckoutState.Failed && state.canRetry
+
     LaunchedEffect(Unit) { isVisible = true }
-    BackHandler(enabled = isComplete) { }
 
     fun animatedDismiss() {
         scope.launch { isVisible = false; delay(250); onDismiss() }
     }
     fun doneOnce() { if (!donePending) { donePending = true; animatedDismiss() } }
+    fun closeOrCancel() {
+        if (isActive) onRequestCancel() else animatedDismiss()
+    }
 
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         AnimatedVisibility(visible = isVisible, enter = fadeIn(tween(MotionTokens.DurationMedium1)),
@@ -435,8 +475,8 @@ fun QRPaymentOverlay(
                 Column(Modifier.fillMaxSize().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically) {
-                        Text("QR Ph payment", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.ExtraBold)
-                        IconButton(onClick = { animatedDismiss() }, enabled = !isSubmitting) {
+                        Text("QR Ph payment", modifier = Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.ExtraBold)
+                        IconButton(onClick = { closeOrCancel() }, enabled = !isPaid && !isCancelPending) {
                             Icon(Icons.Default.Close, contentDescription = "Cancel QR payment")
                         }
                     }
@@ -444,7 +484,7 @@ fun QRPaymentOverlay(
                         fontWeight = FontWeight.Bold, color = theme.primaryTextColor)
                     Spacer(Modifier.height(12.dp))
                     when {
-                        isComplete -> Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+                        isPaid -> Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
                             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                             Text("Payment confirmed", style = MaterialTheme.typography.headlineMedium,
                                 fontWeight = FontWeight.ExtraBold, color = Color(0xFF2F6B45))
@@ -461,48 +501,68 @@ fun QRPaymentOverlay(
                                 Text("Done / Next customer", fontWeight = FontWeight.Bold)
                             }
                         }
-                        errorMessage != null -> Column(Modifier.weight(1f).fillMaxWidth(),
+                        errorMessage != null -> Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
                             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                             Text("QR payment unavailable", style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.error)
                             Spacer(Modifier.height(8.dp))
                             Text(errorMessage, textAlign = TextAlign.Center, color = theme.secondaryTextColor)
                             Spacer(Modifier.height(20.dp))
-                            Button(onClick = onPaid, enabled = !isSubmitting) { Text("Try again") }
+                            if (canRetry) {
+                                Button(onClick = onRetry) { Text("Try again") }
+                            } else {
+                                Button(onClick = { animatedDismiss() }) { Text("Close") }
+                            }
                             Text("You can close this screen and choose Pay at Counter.",
                                 style = MaterialTheme.typography.bodySmall, color = theme.secondaryTextColor)
                         }
-                        isSubmitting || qrImage == null -> Column(Modifier.weight(1f).fillMaxWidth(),
+                        isCancelPending || state is QrCheckoutState.Processing ||
+                            state is QrCheckoutState.Starting || state is QrCheckoutState.Idle -> Column(
+                            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
                             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                             CircularProgressIndicator(Modifier.size(48.dp), color = theme.accentColor)
                             Spacer(Modifier.height(16.dp))
-                            Text("Creating a secure, one-time QR Ph code…", color = theme.secondaryTextColor,
-                                textAlign = TextAlign.Center)
+                            Text(when {
+                                isCancelPending -> "Cancellation requested. Waiting for PayMongo to confirm the outcome. Please keep this screen open."
+                                state is QrCheckoutState.Processing -> "Verifying payment. Please wait before placing another order."
+                                else -> "Creating a secure, one-time QR Ph code…"
+                            }, color = theme.secondaryTextColor, textAlign = TextAlign.Center)
                         }
-                        else -> Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+                        awaiting != null -> Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
                             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Box(Modifier.size(220.dp).clip(MaterialTheme.shapes.large).background(Color.White).padding(8.dp),
                                 contentAlignment = Alignment.Center) {
-                                AsyncImage(model = qrImage, contentDescription = "QR Ph code for order ${order.orderNumber}",
+                                if (qrBitmap != null) Image(bitmap = qrBitmap, contentDescription = "QR Ph code for order ${order.orderNumber}",
                                     modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                                else Text("QR image could not be displayed. Payment remains pending.", textAlign = TextAlign.Center,
+                                    color = Color.Black)
                             }
                             Text("Scan with GCash or any QR Ph-compatible banking app.", textAlign = TextAlign.Center,
                                 color = theme.secondaryTextColor)
                             Text("Exact amount · one-time use · expires in 5 minutes", style = MaterialTheme.typography.bodySmall,
                                 textAlign = TextAlign.Center, color = theme.secondaryTextColor)
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                OutlinedButton(onClick = { scope.launch { saveQrImage(context, qrImage, order.orderNumber) } }) { Text("Save QR") }
-                                OutlinedButton(onClick = { scope.launch { shareQrImage(context, qrImage, order.orderNumber) } }) { Text("Share QR") }
+                            if (qrImage != null) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    OutlinedButton(onClick = { scope.launch { saveQrImage(context, qrImage, order.orderNumber) } }) { Text("Save QR") }
+                                    OutlinedButton(onClick = { scope.launch { shareQrImage(context, qrImage, order.orderNumber) } }) { Text("Share QR") }
+                                }
                             }
-                            Text(if (paymentStatus == "awaiting_payment") "Waiting for verified payment…" else "Preparing payment…",
+                            Text("Waiting for verified payment…",
                                 fontWeight = FontWeight.Bold, color = theme.primaryTextColor)
+                        }
+                        else -> Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+                            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                            CircularProgressIndicator(Modifier.size(48.dp), color = theme.accentColor)
+                            Spacer(Modifier.height(16.dp))
+                            Text("Creating a secure, one-time QR Ph code…",
+                                color = theme.secondaryTextColor, textAlign = TextAlign.Center)
                         }
                     }
                     Spacer(Modifier.height(10.dp))
                     Text("Amount to pay", color = theme.secondaryTextColor)
                     Text(CartPresentation.formatPrice(order.total), style = MaterialTheme.typography.headlineLarge,
                         fontWeight = FontWeight.ExtraBold, color = theme.accentColor)
-                    if (expiresAt > 0L && !isComplete) Text("The order is created only after payment confirmation.",
+                    Text("The order is created only after payment confirmation.",
                         style = MaterialTheme.typography.bodySmall, color = theme.secondaryTextColor, textAlign = TextAlign.Center)
                 }
             }
@@ -520,6 +580,7 @@ fun CounterPaymentOverlay(
     order: Order,
     isSubmitting: Boolean,
     isComplete: Boolean,
+    mayBePending: Boolean = false,
     errorMessage: String? = null,
     onSubmit: () -> Unit,
     onDismiss: () -> Unit
@@ -531,15 +592,16 @@ fun CounterPaymentOverlay(
 
     LaunchedEffect(Unit) { isVisible = true }
 
-    LaunchedEffect(isSubmitting, isComplete, errorMessage) {
+    LaunchedEffect(actionPending, isSubmitting, isComplete, errorMessage) {
         if (!isSubmitting && !isComplete && errorMessage != null) actionPending = false
     }
 
-    // A completed order waits for the customer to press Done; system back must not dismiss it.
-    BackHandler(enabled = isComplete) { }
+    // Only Done can dismiss a confirmation. An unresolved order must keep its retry key.
+    val blockDismissal = isSubmitting || actionPending || mayBePending || isComplete
+    BackHandler(enabled = blockDismissal) { }
 
     fun submitOnce() {
-        if (actionPending || isSubmitting || isComplete) return
+        if (actionPending || !isVisible || isSubmitting || isComplete) return
         actionPending = true
         onSubmit()
     }
@@ -611,18 +673,12 @@ fun CounterPaymentOverlay(
                     elevation = 0.dp,
                     showFocusOutline = false
                 ) {
-                    // Deliberately NOT scrollable. A scroll container here is what crashed the
-                    // app: this body and the isComplete branch below both declared
-                    // verticalScroll, and the inner one is measured with an infinity maximum
-                    // height, which Compose rejects outright
-                    // ("Vertically scrollable component was measured with an infinity maximum
-                    // height constraints"). It fired the moment submitting flipped isComplete.
-                    // The layout below is spaced to fit a short landscape screen instead, so
-                    // every state — including the confirmation and its Done control — is
-                    // visible without scrolling.
+                    // One bounded scroller keeps Retry reachable with enlarged text. Do not
+                    // nest another vertical scroller inside the confirmation or error branch.
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
                             .padding(horizontal = 20.dp, vertical = 16.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
@@ -638,8 +694,8 @@ fun CounterPaymentOverlay(
                                 fontWeight = FontWeight.ExtraBold
                             )
                             IconButton(
-                                onClick = { animatedDismiss() },
-                                enabled = !isSubmitting && !actionPending
+                                onClick = { if (!actionPending && isVisible) animatedDismiss() },
+                                enabled = !blockDismissal
                             ) {
                                 Icon(Icons.Default.Close, contentDescription = "Close")
                             }
@@ -757,7 +813,7 @@ fun CounterPaymentOverlay(
                                     modifier = Modifier.requiredHeight(48.dp),
                                     enabled = !actionPending
                                 ) {
-                                    Text(if (errorMessage == null) "SUBMIT ORDER" else "TRY AGAIN")
+                                    Text(if (mayBePending) "Retry this order" else "SUBMIT ORDER")
                                 }
                             }
                         }

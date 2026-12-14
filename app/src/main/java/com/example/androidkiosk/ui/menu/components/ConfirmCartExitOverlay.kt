@@ -38,6 +38,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.androidkiosk.model.CartItem
+import com.touch.ordering.Cart
 import com.example.androidkiosk.ui.animation.MotionTokens
 import com.example.androidkiosk.ui.menu.CartPresentation
 import com.example.androidkiosk.ui.theme.LocalBackgroundTheme
@@ -64,8 +65,7 @@ fun ConfirmCartExitOverlay(
     LaunchedEffect(Unit) { isVisible = true }
 
     val theme = LocalBackgroundTheme.current
-    val itemCount = CartPresentation.cartItemCount(cartItems)
-    val total = CartPresentation.cartTotal(cartItems)
+    val (itemCount, total) = Cart.summary(cartItems)
 
     // Modal: Back must not dismiss this silently either, since dismissing IS the destructive
     // action being confirmed.

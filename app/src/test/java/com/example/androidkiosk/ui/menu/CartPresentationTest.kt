@@ -1,5 +1,6 @@
 package com.example.androidkiosk.ui.menu
 
+import com.touch.ordering.MenuQuantityRules
 import com.example.androidkiosk.model.CartItem
 import com.example.androidkiosk.model.MenuItem
 import com.example.androidkiosk.model.SizeOption

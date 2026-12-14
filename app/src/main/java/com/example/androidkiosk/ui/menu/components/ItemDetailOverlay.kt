@@ -72,7 +72,8 @@ import com.example.androidkiosk.R
 import com.example.androidkiosk.model.MenuItem
 import com.example.androidkiosk.ui.animation.MotionTokens
 import com.example.androidkiosk.ui.menu.CartPresentation
-import com.example.androidkiosk.ui.menu.MenuQuantityRules
+import com.touch.ordering.ProductSelection
+import com.touch.ordering.MenuQuantityRules
 import com.example.androidkiosk.ui.theme.LocalBackgroundTheme
 import com.example.androidkiosk.util.ImageUrlValidator
 import kotlinx.coroutines.delay
@@ -92,15 +93,19 @@ fun ItemDetailOverlay(
     val storageBucket = stringResource(R.string.google_storage_bucket)
     var isVisible by remember { mutableStateOf(false) }
     var isAddingToCart by remember { mutableStateOf(false) }
-    var quantity by remember { mutableIntStateOf(1) }
-    var selectedSize by remember(item.id, item.sizes, initialSelectedSize) {
-        mutableStateOf(MenuQuantityRules.resolveSize(item, initialSelectedSize))
+    var requestedQuantity by remember(item.categoryName, item.id, item.sizes, initialSelectedSize) {
+        mutableIntStateOf(1)
+    }
+    var requestedSize by remember(item.categoryName, item.id, item.sizes, initialSelectedSize) {
+        mutableStateOf(initialSelectedSize)
     }
     val scope = rememberCoroutineScope()
-    val stockKey = selectedSize.ifEmpty { MenuQuantityRules.DEFAULT_STOCK_SIZE }
-    val sizeLimit = MenuQuantityRules.quantityLimit(stockBySize, stockKey)
+    val choice = ProductSelection(item, stockBySize, requestedSize, requestedQuantity)
+    val selectedSize = choice.size
+    val quantity = choice.quantity
+    val sizeLimit = choice.limit
     val maxQuantity = sizeLimit.maxQuantity
-    val effectivePrice = MenuQuantityRules.effectivePrice(item, selectedSize)
+    val effectivePrice = choice.price
     val detailTheme = LocalBackgroundTheme.current
     val configuration = LocalConfiguration.current
     val isPortrait = configuration.orientation == Configuration.ORIENTATION_PORTRAIT
@@ -111,8 +116,8 @@ fun ItemDetailOverlay(
         else -> 120.dp
     }
 
-    LaunchedEffect(maxQuantity) {
-        quantity = quantity.coerceIn(1, maxQuantity.coerceAtLeast(1))
+    LaunchedEffect(quantity, requestedQuantity) {
+        if (requestedQuantity != quantity) requestedQuantity = quantity
     }
 
     LaunchedEffect(Unit) { isVisible = true }
@@ -308,8 +313,8 @@ fun ItemDetailOverlay(
                                                 border = null,
                                                 selected = isSelected,
                                                 onClick = {
-                                                    selectedSize = sizeName
-                                                    quantity = 1
+                                                    requestedSize = sizeName
+                                                    requestedQuantity = 1
                                                 },
                                                 enabled = sizeAvailable,
                                                 leadingIcon = if (isSelected) {
@@ -390,7 +395,7 @@ fun ItemDetailOverlay(
                                 ) {
                                     GlassCard(shape = androidx.compose.foundation.shape.CircleShape, elevation = 2.dp) {
                                         FilledTonalIconButton(
-                                            onClick = { if (quantity > 1) quantity-- },
+                                            onClick = { if (quantity > 1) requestedQuantity = quantity - 1 },
                                             enabled = item.available && quantity > 1,
                                             modifier = Modifier.size(48.dp),
                                             colors = IconButtonDefaults.filledTonalIconButtonColors(
@@ -418,7 +423,7 @@ fun ItemDetailOverlay(
                                     )
                                     GlassCard(shape = androidx.compose.foundation.shape.CircleShape, elevation = 2.dp) {
                                         FilledTonalIconButton(
-                                            onClick = { if (quantity < maxQuantity) quantity++ },
+                                            onClick = { if (quantity < maxQuantity) requestedQuantity = quantity + 1 },
                                             enabled = item.available && quantity < maxQuantity,
                                             modifier = Modifier.size(48.dp),
                                             colors = IconButtonDefaults.filledTonalIconButtonColors(
@@ -445,7 +450,7 @@ fun ItemDetailOverlay(
                                         onClick = { animatedAddToCart() },
                                         modifier = Modifier.height(52.dp),
                                         shape = MaterialTheme.shapes.large,
-                                        enabled = item.available && maxQuantity > 0,
+                                        enabled = choice.line != null && !isAddingToCart,
                                         colors = ButtonDefaults.buttonColors(
                                             containerColor = MaterialTheme.colorScheme.primary,
                                             contentColor = MaterialTheme.colorScheme.onPrimary

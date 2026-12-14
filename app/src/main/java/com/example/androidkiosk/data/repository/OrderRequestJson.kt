@@ -13,6 +13,7 @@ internal fun orderRequestJson(order: Order, companyId: String, branchId: String)
         put("orderId", order.id)
         put("customerName", order.customerName)
         put("paymentMethod", requireNotNull(order.paymentMethod).name)
+        order.manualQrRevision?.let { put("manualQrRevision", it) }
         put("expectedTotal", order.total)
         put("items", buildJsonArray {
             order.items.forEach { line ->
