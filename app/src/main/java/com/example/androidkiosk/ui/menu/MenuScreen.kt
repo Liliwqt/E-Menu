@@ -6,6 +6,7 @@ import com.touch.ordering.Cart
 import com.touch.ordering.menuSections
 import com.touch.ordering.CheckoutDraft
 import com.touch.ordering.MenuQuantityRules
+import com.touch.ordering.ui.CartLimitNotice
 import com.touch.ordering.ui.CartSummaryButton
 import com.touch.ordering.ui.QuantityStepper
 import com.touch.ordering.ui.CheckoutLine
@@ -1256,6 +1257,7 @@ private fun CartListItem(
                     }
                 }
             }
+            CartLimitNotice(cartItem.quantity, quantityLimit, Modifier.padding(top = 4.dp), itemTheme.secondaryTextColor)
         }
     }
 }

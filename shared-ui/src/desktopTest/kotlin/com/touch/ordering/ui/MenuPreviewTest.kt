@@ -96,6 +96,11 @@ class MenuPreviewTest {
             .performScrollTo().assertIsDisplayed().performClick()
         compose.onNodeWithContentDescription("Increase quantity of Iced latte (Large), maximum reached, only 2 in stock")
             .assertIsNotEnabled()
+        val limit = compose.onNodeWithText("Only 2 in stock")
+        limit.performScrollTo().assertIsDisplayed()
+        compose.onNodeWithContentDescription("Decrease quantity of Iced latte (Large)").performScrollTo().performClick()
+        limit.assertDoesNotExist()
+        compose.onNodeWithContentDescription("Increase quantity of Iced latte (Large)").performScrollTo().performClick()
         compose.onNodeWithText("Review order").performScrollTo().performClick()
         compose.onNodeWithText("2 × ₱145.00 each").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Total: ₱290.00").performScrollTo().assertIsDisplayed()
@@ -108,6 +113,22 @@ class MenuPreviewTest {
         compose.onNodeWithText("Back to menu").performClick()
         openCart()
         compose.onNodeWithText("Review order").performScrollTo().assertIsNotEnabled()
+    }
+
+    @Test fun untrackedProductShowsTheOrderLimitRatherThanAStockCount() {
+        compose.setContent { MenuPreview() }
+        compose.onNodeWithText("Cinnamon bun").performClick()
+        compose.onNodeWithText("Add to cart").performClick()
+        compose.onNodeWithText("View cart · 1 item").performClick()
+        val increase = compose.onNodeWithContentDescription("Increase quantity of Cinnamon bun")
+        repeat(98) { increase.performClick() }
+        compose.onNodeWithContentDescription("Increase quantity of Cinnamon bun, maximum reached, 99 per order")
+            .assertIsNotEnabled()
+        val limit = compose.onNodeWithText("Limit: 99 per order")
+        limit.assertIsDisplayed()
+        compose.onNodeWithContentDescription("Decrease quantity of Cinnamon bun").performClick()
+        limit.assertDoesNotExist()
+        increase.assertIsEnabled()
     }
 
     @Test fun reviewValidatesTheNameAndKeepsTheSizePriceWhenEditing() {
@@ -144,7 +165,15 @@ class MenuPreviewTest {
             compose.onNodeWithText("View cart · 1 item").performClick()
         }
         openCart()
-        compose.onNode(hasSetTextAction()).performScrollTo().performTextReplacement("Alex")
+        val required = compose.onNodeWithText("Required")
+        required.performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Review order").performScrollTo().assertIsNotEnabled()
+        val name = compose.onNode(hasSetTextAction())
+        name.performScrollTo().performTextReplacement("   ")
+        compose.onNodeWithText("Customer name is required").performScrollTo().assertIsDisplayed()
+        name.performScrollTo().performTextReplacement("Alex")
+        required.assertDoesNotExist()
+        compose.onNodeWithText("Customer name is required").assertDoesNotExist()
         compose.onNodeWithText("Review order").performScrollTo().performClick()
         compose.onNodeWithText("1 × ₱120.00 each").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Finish preview").performScrollTo().performClick()

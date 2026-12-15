@@ -203,11 +203,13 @@ private fun CartReview(lines: List<CartLine<Product>>, summary: CartSummary, upd
     }
     lines.forEach { line ->
         CheckoutLine(line, ::pesos, Modifier.padding(top = 12.dp))
+        val limit = line.limit(stock)
         MenuRow(Modifier.padding(vertical = 8.dp)) {
-            QuantityStepper(line.menuItem, line.selectedSize, line.quantity, line.limit(stock),
+            QuantityStepper(line.menuItem, line.selectedSize, line.quantity, limit,
                 onChange = { update(line, it) }, minimum = 0)
             TextButton(onClick = { update(line, 0) }) { Text("Remove") }
         }
+        CartLimitNotice(line.quantity, limit, Modifier.padding(bottom = 8.dp))
         HorizontalDivider()
     }
     OrderTotal(summary)

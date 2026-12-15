@@ -14,13 +14,34 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.touch.ordering.CartProduct
+import com.touch.ordering.MenuQuantityRules.LimitSource
 import com.touch.ordering.MenuQuantityRules.QuantityLimit
+
+/** Keep the explanation outside the controls so it can wrap on narrow screens. */
+@Composable
+fun CartLimitNotice(
+    quantity: Int,
+    limit: QuantityLimit,
+    modifier: Modifier = Modifier,
+    color: Color = MaterialTheme.colorScheme.onSurfaceVariant
+) {
+    if (quantity < limit.maxQuantity) return
+    val message = when {
+        !limit.isAvailable -> "Out of stock"
+        limit.source == LimitSource.STOCK -> "Only ${limit.maxQuantity} in stock"
+        else -> "Limit: ${limit.maxQuantity} per order"
+    }
+    Text(message, modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        style = MaterialTheme.typography.bodyMedium, color = color)
+}
 
 /** On detail screens the quantity is an addition. In the cart it is the entire line. */
 @Composable

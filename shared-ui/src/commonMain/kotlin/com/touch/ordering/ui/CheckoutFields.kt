@@ -35,14 +35,14 @@ fun CheckoutNameField(
     modifier: Modifier = Modifier,
     accent: Color = MaterialTheme.colorScheme.primary
 ) {
-    val error = draft.nameError?.takeIf { value.isNotEmpty() }
+    val guidance = if (value.isEmpty()) "Required" else draft.nameError
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
         label = { Text("Customer Name") },
         singleLine = true,
-        isError = error != null,
-        supportingText = if (error != null) { { Text(error) } } else null,
+        isError = value.isNotEmpty() && draft.nameError != null,
+        supportingText = if (guidance != null) { { Text(guidance) } } else null,
         modifier = modifier.fillMaxWidth(),
         colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = accent, focusedLabelColor = accent)
     )
