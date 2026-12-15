@@ -1,0 +1,78 @@
+package com.touch.ordering.ui
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import com.touch.ordering.MenuSection
+import kotlinx.serialization.json.*
+
+/** One authorized branch. Swift supplies paired RTDB snapshots, never an order transport. */
+class DeviceCatalog {
+    internal var sections by mutableStateOf(emptyList<MenuSection<Product>>())
+        private set
+    internal var stock by mutableStateOf(emptyMap<String, Map<String, Int>>())
+        private set
+
+    fun update(categories: String, inventory: String) {
+        val items = objectFrom(categories)
+        val counts = objectFrom(inventory)
+        if (items == null || counts == null) {
+            clear()
+            return
+        }
+        sections = items.entries.sortedBy { it.key }.mapNotNull { (category, rows) ->
+            val products = rows.fields().mapNotNull { (key, value) ->
+                product(category, key, value.fields())
+            }.sortedBy { it.name }
+            if (products.isEmpty()) null else MenuSection(category, products)
+        }
+        stock = buildMap {
+            for ((category, rows) in counts) for ((id, record) in rows.fields()) {
+                put("$category/$id", buildMap {
+                    for ((size, count) in record.fields()["sizes"].fields()) {
+                        val n = (count.fields()["stock"] ?: count).number() ?: continue
+                        if (n % 1.0 == 0.0 && n <= Int.MAX_VALUE) put(size, n.toInt().coerceAtLeast(0))
+                    }
+                })
+            }
+        }
+    }
+
+    fun clear() {
+        sections = emptyList()
+        stock = emptyMap()
+    }
+}
+
+private fun objectFrom(text: String) = runCatching { Json.parseToJsonElement(text) as? JsonObject }.getOrNull()
+private fun JsonElement?.fields() = (this as? JsonObject).orEmpty()
+private fun JsonElement?.number() = (this as? JsonPrimitive)?.doubleOrNull?.takeIf(Double::isFinite)
+private fun JsonElement?.text() = (this as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
+
+private fun product(category: String, key: String, row: Map<String, JsonElement>): Product? {
+    val id = row["id"].text() ?: key
+    if (category.isBlank() || id.isBlank() || '/' in id) return null
+    val price = row["price"].number()?.takeIf { it >= 0.0 } ?: return null
+    val name = row["name"].text() ?: return null
+    val sizes = buildMap {
+        for ((size, value) in row["sizes"].fields()) {
+            val extra = (value.fields()["priceModifier"] ?: value).number() ?: continue
+            if (size.isNotBlank() && (price + extra).isFinite() && price + extra >= 0) put(size, Size(extra))
+        }
+    }
+    if (row["sizes"] != null && sizes.isEmpty()) return null
+    return Product(category, id, name, price, sizes, row["available"] == null || row["available"] == JsonPrimitive(true))
+}
+
+@Composable
+internal fun DevicePreview(menu: DeviceCatalog) {
+    if (menu.sections.isEmpty()) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("No menu items available") }
+    } else {
+        // Discard stale products and prices on catalog replacement, but keep the cart on stock updates.
+        key(menu, menu.sections) { PreviewMenu(menu.sections, menu.stock, offline = false) }
+    }
+}

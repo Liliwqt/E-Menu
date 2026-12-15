@@ -10,7 +10,7 @@ targets:
   DeviceMenu:
     type: application
     platform: iOS
-    sources: [Sources]
+    sources: [Device]
     dependencies:
       - framework: ../shared-ui/build/bin/iosSimulatorArm64/debugFramework/MenuPreview.framework
         embed: false

@@ -18,8 +18,8 @@ import kotlin.math.roundToLong
 
 private enum class CartPage { MENU, EDIT, REVIEW }
 
-private data class Size(override val priceModifier: Double) : MenuSize
-private data class Product(
+internal data class Size(override val priceModifier: Double) : MenuSize
+internal data class Product(
     override val categoryName: String,
     override val id: String,
     override val name: String,
@@ -31,12 +31,12 @@ private data class Product(
 private val latte = Product("Drinks", "latte", "Iced latte", 120.0,
     mapOf("Medium" to Size(0.0), "Large" to Size(25.0), "Small" to Size(0.0)))
 private val bun = Product("Bakery", "bun", "Cinnamon bun", 75.0)
-private val sections = menuSections(listOf(latte, bun), listOf(
+private val sampleSections = menuSections(listOf(latte, bun), listOf(
     MenuSection("Drinks", listOf(latte, Product("Drinks", "tea", "Lemon iced tea", 85.0),
         Product("Drinks", "coffee", "Cold brew", 110.0, available = false))),
     MenuSection("Bakery", listOf(bun, Product("Bakery", "roll", "Cheese roll", 55.0)))
 ))
-private val stock = mapOf("Drinks/latte" to mapOf("Medium" to 8, "Large" to 2, "Small" to 0))
+private val sampleStock = mapOf("Drinks/latte" to mapOf("Medium" to 8, "Large" to 2, "Small" to 0))
 private val colors = lightColorScheme(
     primary = Color(0xFF5D4037), onPrimary = Color.White,
     surface = Color(0xFFFFFBF7), onSurface = Color(0xFF2C1B14),
@@ -50,7 +50,12 @@ private fun pesos(amount: Double): String {
 
 /** In-memory preview only: no authentication, network, persistence or checkout service. */
 @Composable
-internal fun MenuPreview() {
+internal fun MenuPreview() = PreviewMenu(sampleSections, sampleStock, offline = true)
+
+@Composable
+internal fun PreviewMenu(
+    sections: List<MenuSection<Product>>, stock: Map<String, Map<String, Int>>, offline: Boolean
+) {
     var section by remember { mutableStateOf(sections.first()) }
     var detail by remember { mutableStateOf<Product?>(null) }
     var page by remember { mutableStateOf(CartPage.MENU) }
@@ -73,7 +78,8 @@ internal fun MenuPreview() {
                     LaunchedEffect(page, product, section) { scroll.scrollTo(0) }
                     Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll)) {
                         Text(title, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                        Text("Offline preview · Sample items only", color = colors.onSurfaceVariant)
+                        Text(if (offline) "Offline preview · Sample items only" else "Local emulator · Checkout unavailable",
+                            color = colors.onSurfaceVariant)
                         Spacer(Modifier.height(24.dp))
                         when {
                             page == CartPage.REVIEW -> {
@@ -87,19 +93,19 @@ internal fun MenuPreview() {
                                 }
                             }
                             page == CartPage.EDIT -> {
-                                CartReview(lines, summary) { line, quantity ->
+                                CartReview(lines, summary, stock) { line, quantity ->
                                     lines = Cart.setQuantity(lines, line, quantity, stock)
                                 }
-                                if (lines.isNotEmpty()) {
+                                if (offline && lines.isNotEmpty()) {
                                     CheckoutNameField(name, { name = it }, draft, Modifier.padding(vertical = 16.dp))
                                     PreviewButton("Review order", draft.canConfirm) { page = CartPage.REVIEW }
                                 }
                             }
-                            product != null -> ProductDetails(product, lines) {
+                            product != null -> ProductDetails(product, lines, stock) {
                                 lines = Cart.add(lines, it, stock)
                                 detail = null
                             }
-                            else -> BrowseMenu(section, columns, { section = it }, { detail = it })
+                            else -> BrowseMenu(sections, section, stock, columns, { section = it }, { detail = it })
                         }
                     }
                     Spacer(Modifier.height(16.dp))
@@ -124,7 +130,8 @@ internal fun MenuPreview() {
 
 @Composable
 private fun BrowseMenu(
-    section: MenuSection<Product>, columns: Int,
+    sections: List<MenuSection<Product>>, section: MenuSection<Product>,
+    stock: Map<String, Map<String, Int>>, columns: Int,
     select: (MenuSection<Product>) -> Unit, open: (Product) -> Unit
 ) {
     CatalogTabs(sections, sections.indexOf(section), { select(sections[it]) })
@@ -134,8 +141,12 @@ private fun BrowseMenu(
         CatalogRow(row, columns) { product, modifier ->
             Surface(modifier, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, colors.outlineVariant)) {
                 val price = pesos(product.price)
+                val counts = stock["${product.categoryName}/${product.id}"]
+                val sizes = product.sizes.keys.ifEmpty { setOf(MenuQuantityRules.DEFAULT_STOCK_SIZE) }
+                val soldOut = sizes.none { MenuQuantityRules.quantityLimit(counts, it).isAvailable }
                 CatalogCard(
-                    product, if (product.sizes.isEmpty()) price else "From $price", { open(product) },
+                    if (soldOut) product.copy(available = false) else product,
+                    if (product.sizes.isEmpty()) price else "From $price", { open(product) },
                     sizeHint = if (product.sizes.isEmpty()) null else "Choose a size",
                     unavailableLabel = "Sold out"
                 )
@@ -145,7 +156,10 @@ private fun BrowseMenu(
 }
 
 @Composable
-private fun ProductDetails(product: Product, lines: List<CartLine<Product>>, add: (CartLine<Product>) -> Unit) {
+private fun ProductDetails(
+    product: Product, lines: List<CartLine<Product>>, stock: Map<String, Map<String, Int>>,
+    add: (CartLine<Product>) -> Unit
+) {
     val details = rememberProductDetails(product, stock["${product.categoryName}/${product.id}"], lines)
     ProductOptions(details, ::pesos)
     ProductActions(details, add, Modifier.padding(top = 16.dp)) { enabled, onAdd ->
@@ -154,7 +168,10 @@ private fun ProductDetails(product: Product, lines: List<CartLine<Product>>, add
 }
 
 @Composable
-private fun CartReview(lines: List<CartLine<Product>>, summary: CartSummary, update: (CartLine<Product>, Int) -> Unit) {
+private fun CartReview(
+    lines: List<CartLine<Product>>, summary: CartSummary, stock: Map<String, Map<String, Int>>,
+    update: (CartLine<Product>, Int) -> Unit
+) {
     if (lines.isEmpty()) {
         Text("Your cart is empty")
         return

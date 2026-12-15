@@ -23,6 +23,7 @@ kotlin {
         commonMain { kotlin.srcDir("src/previewMain/kotlin") }
         commonMain.dependencies {
             implementation(project(":shared"))
+            implementation(libs.kotlinx.serialization.json)
             implementation("org.jetbrains.compose.runtime:runtime:1.10.0")
             implementation("org.jetbrains.compose.foundation:foundation:1.10.0")
             implementation("org.jetbrains.compose.material3:material3:1.9.0")

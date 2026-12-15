@@ -27,6 +27,28 @@ import org.junit.Test
 class MenuPreviewTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun emulatorCatalogWaitsForStockAndNeverOffersCheckoutOrSamples() {
+        val menu = DeviceCatalog()
+        compose.setContent { DevicePreview(menu) }
+        val categories = """{"Drinks":{"tea":{"name":"Jasmine tea","price":90,"sizes":{"Medium":0}}}}"""
+        compose.onNodeWithText("Iced latte").assertDoesNotExist()
+        compose.runOnIdle { menu.update(categories, """{"Drinks":{"tea":{"sizes":{"Medium":{"stock":0}}}}}""") }
+        compose.onNodeWithText("Jasmine tea").assertIsNotEnabled()
+        compose.runOnIdle { menu.update(categories, """{"Drinks":{"tea":{"sizes":{"Medium":3}}}}""") }
+        compose.onNodeWithText("Jasmine tea").performClick()
+        compose.onNodeWithText("Add to cart").performClick()
+        compose.onNodeWithText("View cart · 1 item").performClick()
+        compose.onNodeWithText("Total: ₱90.00").assertIsDisplayed()
+        compose.onNodeWithText("Review order").assertDoesNotExist()
+        compose.onNode(hasSetTextAction()).assertDoesNotExist()
+        compose.runOnIdle { menu.clear() }
+        compose.onNodeWithText("Jasmine tea", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Total: ₱90.00").assertDoesNotExist()
+        compose.runOnIdle { menu.update(categories, "{}") }
+        compose.onNodeWithText("View cart").performClick()
+        compose.onNodeWithText("Your cart is empty").assertIsDisplayed()
+    }
+
     @Test fun phoneCatalogShowsTwoCardsPerRowAndPreservesCategoryAfterOpeningAnItem() {
         compose.setContent { Box(Modifier.width(390.dp)) { MenuPreview() } }
         compose.onNodeWithText("Best Sellers").assertIsSelected()

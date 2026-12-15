@@ -23,7 +23,8 @@ final class DeviceMenuTests: XCTestCase {
                 .matching(NSPredicate(format: "label CONTAINS[c] %@", text)).firstMatch
         }
         let device = app.staticTexts["deviceID"]
-        XCTAssertTrue(device.waitForExistence(timeout: 30), "Expected anonymous registration, not sample data")
+        XCTAssertTrue(label("Device registration required").waitForExistence(timeout: 30), app.debugDescription)
+        XCTAssertTrue(device.waitForExistence(timeout: 5), "Expected anonymous registration, not sample data")
         let uid = device.label
         XCTAssertNotNil(uid.range(of: "^[a-zA-Z0-9_-]{10,128}$", options: .regularExpression))
         XCTAssertFalse(label("Iced latte").exists)
@@ -63,8 +64,14 @@ final class DeviceMenuTests: XCTestCase {
         XCTAssertTrue(label("Jasmine tea").waitForExistence(timeout: 20))
         label("View cart").tap()
         XCTAssertTrue(label("Your cart is empty").waitForExistence(timeout: 10))
+        // Moving the pointer alone cannot grant access. Old branch updates must not reopen the menu.
+        try await seed(["\(pointer)/branchId": "branch-other"])
+        XCTAssertTrue(label("Device access denied").waitForExistence(timeout: 15))
+        XCTAssertFalse(label("Your cart is empty").exists)
+        try await seed([stock: 1, "\(pointer)/branchId": "branch-test"])
+        XCTAssertTrue(label("Jasmine tea").waitForExistence(timeout: 20))
         try await seed(["\(pointer)/isActive": false])
         XCTAssertTrue(label("Device registration inactive").waitForExistence(timeout: 15))
-        XCTAssertFalse(label("Your cart is empty").exists)
+        XCTAssertFalse(label("Jasmine tea").exists)
     }
 }
