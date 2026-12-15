@@ -25,7 +25,8 @@ targets:
         ARCHS: arm64
         SWIFT_VERSION: '5.0'
         TARGETED_DEVICE_FAMILY: '1,2'
-        CODE_SIGNING_ALLOWED: 'NO'
+        # Keep Xcode's local simulator signature for Firebase Auth Keychain access.
+        CODE_SIGN_IDENTITY: '-'
         INFOPLIST_FILE: Info.plist
         OTHER_LDFLAGS: '$(inherited) -lsqlite3 -ObjC'
   DeviceMenuUITests:

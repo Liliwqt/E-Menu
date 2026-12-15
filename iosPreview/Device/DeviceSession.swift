@@ -40,7 +40,8 @@ final class DeviceSession: ObservableObject {
                 if snapshot.value as? Bool == true { self.watchEnrollment(id) }
             }
         } catch {
-            status = "Could not sign in to the local emulator"
+            // Report only the numeric failure code, never an SDK response or token.
+            status = "Could not sign in to the local emulator (\((error as NSError).code))"
         }
     }
 
