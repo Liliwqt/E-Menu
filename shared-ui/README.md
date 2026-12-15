@@ -12,10 +12,13 @@ On Linux, if the default JDK is headless, set `JAVA_HOME` to a full JDK before r
 SKIKO_RENDER_API=SOFTWARE xvfb-run -a ./gradlew -PcomposeTargets=true :shared:jvmTest :shared-ui:desktopTest
 ```
 
+The **Security and build checks** workflow runs the desktop suite with Xvfb and software rendering on pull requests, pushes to `main` and manual runs. It forces the test task to execute even when compiled classes are cached. This checks the offline UI, not native Android or iOS integration.
+
 ## Source boundaries
 
 - `:shared` provides menu sections, product selection, cart and checkout validation. Android and desktop use the JVM artifact. The iOS targets use Kotlin/Native.
-- Android compiles `shared-ui/src/commonMain/kotlin` with AndroidX Compose for its product and cart quantity controls, availability labels, cart summary, checkout name field and itemized review. Detail controls offer only the remaining quantity for that product and size; cart controls edit the full line and remove it at zero. It retains its native browsing layouts, Firebase integration, currency formatting, device registration and payments. Android-only builds do not require the opt-in flag.
+- Android compiles `shared-ui/src/commonMain/kotlin` with AndroidX Compose for product quantity controls, availability labels, editable cart rows, cart summary, checkout name field and itemized review. Detail controls offer only the remaining quantity for that product and size. `EditableCartLine` shows the same size, unit price and subtotal as checkout. Both Remove and decrementing to zero target just that line.
+- Android supplies validated thumbnails, currency formatting and live stock. Its browsing layouts, Firebase integration, device registration and payments remain native. Android-only builds do not require the opt-in flag.
 - The desktop and iOS preview targets add `src/previewMain/kotlin` to their common sources. Neither the sample catalog nor preview navigation is part of the Android source set. No credential, order submission, payment or service configuration belongs in this preview.
 
 ## Apple Silicon simulator host (not verified on Linux)

@@ -115,6 +115,26 @@ class MenuPreviewTest {
         compose.onNodeWithText("Review order").performScrollTo().assertIsNotEnabled()
     }
 
+    @Test fun removingOneSizeKeepsTheOtherSizeAndItsPriceAtDoubleTextSize() {
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1f, 2f)) {
+                Box(Modifier.width(320.dp)) { MenuPreview() }
+            }
+        }
+        for (size in listOf("Medium", "Large")) {
+            compose.onNodeWithText("Iced latte").performScrollTo().performClick()
+            compose.onNodeWithText(size).performScrollTo().performClick()
+            compose.onNodeWithText("Add to cart").performScrollTo().performClick()
+        }
+        compose.onNodeWithText("View cart · 2 items").performClick()
+        compose.onNodeWithText("Total: ₱265.00").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithContentDescription("Remove Iced latte · Large")
+            .performScrollTo().assertIsDisplayed().performClick()
+        compose.onNodeWithText("Iced latte · Large").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Remove Iced latte · Medium").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Total: ₱120.00").performScrollTo().assertIsDisplayed()
+    }
+
     @Test fun untrackedProductShowsTheOrderLimitRatherThanAStockCount() {
         compose.setContent { MenuPreview() }
         compose.onNodeWithText("Cinnamon bun").performClick()

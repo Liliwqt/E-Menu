@@ -6,9 +6,8 @@ import com.touch.ordering.Cart
 import com.touch.ordering.menuSections
 import com.touch.ordering.CheckoutDraft
 import com.touch.ordering.MenuQuantityRules
-import com.touch.ordering.ui.CartLimitNotice
+import com.touch.ordering.ui.EditableCartLine
 import com.touch.ordering.ui.CartSummaryButton
-import com.touch.ordering.ui.QuantityStepper
 import com.touch.ordering.ui.CheckoutLine
 import com.touch.ordering.ui.CheckoutNameField
 import com.touch.ordering.ui.rememberCheckoutName
@@ -48,7 +47,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -1110,10 +1108,7 @@ private fun CartOverlay(
                                     CartListItem(
                                         cartItem = item,
                                         quantityLimit = item.limit(inventoryStock),
-                                        onRemove = { viewModel.removeFromCart(it) },
-                                        onUpdateQuantity = { cartItem, qty ->
-                                            viewModel.updateQuantity(cartItem, qty)
-                                        }
+                                        onQuantityChange = { viewModel.updateQuantity(item, it) }
                                     )
                                 }
                             }
@@ -1167,8 +1162,7 @@ private fun CartOverlay(
 private fun CartListItem(
     cartItem: CartItem,
     quantityLimit: MenuQuantityRules.QuantityLimit,
-    onRemove: (CartItem) -> Unit,
-    onUpdateQuantity: (CartItem, Int) -> Unit
+    onQuantityChange: (Int) -> Unit
 ) {
     val storageBucket = stringResource(R.string.google_storage_bucket)
     // Plain cart rows keep the total and checkout action visually prominent.
@@ -1180,8 +1174,15 @@ private fun CartListItem(
         showFocusOutline = false
     ) {
         val itemTheme = LocalBackgroundTheme.current
-        Column(Modifier.fillMaxWidth().padding(10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+        EditableCartLine(
+            line = cartItem,
+            limit = quantityLimit,
+            formatPrice = CartPresentation::formatPrice,
+            onQuantityChange = onQuantityChange,
+            modifier = Modifier.padding(10.dp),
+            accent = itemTheme.accentColor,
+            secondary = itemTheme.secondaryTextColor,
+            thumbnail = {
                 AsyncImage(
                     model = ImageUrlValidator.sanitize(cartItem.menuItem.imageUrl, storageBucket)
                         ?: R.drawable.menu_item_placeholder,
@@ -1192,73 +1193,9 @@ private fun CartListItem(
                     contentScale = ContentScale.Crop,
                     error = painterResource(R.drawable.menu_item_placeholder)
                 )
-
-                Spacer(modifier = Modifier.width(12.dp))
-                FlowRow(
-                    modifier = Modifier.weight(1f),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    itemVerticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.padding(end = 8.dp)) {
-                        Text(
-                            text = cartItem.menuItem.name,
-                            fontWeight = FontWeight.Bold
-                        )
-                        CartPresentation.sizeLabel(cartItem)?.let { size ->
-                            Text(
-                                text = size,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = itemTheme.secondaryTextColor
-                            )
-                        }
-                    }
-                    Text(
-                        text = CartPresentation.formatPrice(CartPresentation.lineSubtotal(cartItem)),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = itemTheme.accentColor
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.height(4.dp))
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-                itemVerticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "${CartPresentation.formatPrice(cartItem.price)} each",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = itemTheme.secondaryTextColor
-                )
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    QuantityStepper(
-                        cartItem.menuItem, cartItem.selectedSize, cartItem.quantity, quantityLimit,
-                        onChange = { onUpdateQuantity(cartItem, it) },
-                        minimum = 0,
-                        color = itemTheme.accentColor
-                    ) { button -> GlassCard(shape = CircleShape, elevation = 2.dp, content = button) }
-
-                    IconButton(
-                        onClick = { onRemove(cartItem) },
-                        modifier = Modifier.size(48.dp)
-                    ) {
-                        Icon(
-                            Icons.Default.Delete,
-                            contentDescription = "Remove ${cartItem.displayName}",
-                            tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                }
-            }
-            CartLimitNotice(cartItem.quantity, quantityLimit, Modifier.padding(top = 4.dp), itemTheme.secondaryTextColor)
-        }
+            },
+            buttonFrame = { button -> GlassCard(shape = CircleShape, elevation = 2.dp, content = button) }
+        )
     }
 }
 
