@@ -1,0 +1,53 @@
+name: DeviceMenu
+options:
+  deploymentTarget:
+    iOS: '16.0'
+packages:
+  Firebase:
+    url: https://github.com/firebase/firebase-ios-sdk.git
+    exactVersion: 12.19.3
+targets:
+  DeviceMenu:
+    type: application
+    platform: iOS
+    sources: [Sources]
+    dependencies:
+      - framework: ../shared-ui/build/bin/iosSimulatorArm64/debugFramework/MenuPreview.framework
+        embed: false
+      - package: Firebase
+        product: FirebaseAuth
+      - package: Firebase
+        product: FirebaseDatabase
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.touch.ordering.emulator
+        SUPPORTED_PLATFORMS: iphonesimulator
+        ARCHS: arm64
+        SWIFT_VERSION: '5.0'
+        TARGETED_DEVICE_FAMILY: '1,2'
+        CODE_SIGNING_ALLOWED: 'NO'
+        INFOPLIST_FILE: Info.plist
+        OTHER_LDFLAGS: '$(inherited) -lsqlite3 -ObjC'
+  DeviceMenuUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [DeviceUITests]
+    dependencies:
+      - target: DeviceMenu
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.touch.ordering.emulator.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: DeviceMenu
+        SWIFT_VERSION: '5.0'
+        SUPPORTED_PLATFORMS: iphonesimulator
+schemes:
+  DeviceMenu:
+    build:
+      targets:
+        DeviceMenu: all
+    run:
+      config: Debug
+    test:
+      targets:
+        - DeviceMenuUITests

@@ -12,7 +12,7 @@ permissions:
 jobs:
   ios-preview:
     runs-on: macos-15
-    timeout-minutes: 35
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -38,8 +38,20 @@ jobs:
           print(next(device["udid"] for runtime in reversed(runtimes) if ".iOS-" in runtime
                      for device in runtimes[runtime] if device["name"].startswith("iPhone")))')
           test -n "$destination"
+          echo "IPHONE_SIMULATOR_ID=$destination" >> "$GITHUB_ENV"
           xcodebuild -project OfflineMenu.xcodeproj -scheme OfflineMenu -configuration Debug \
             -destination "platform=iOS Simulator,id=$destination" -parallel-testing-enabled NO test
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: firebase-tests/package-lock.json
+      - name: Test device enrollment on the iPhone against local Firebase emulators
+        working-directory: firebase-tests
+        run: |
+          xcodegen generate --spec ../iosPreview/device.yml
+          npm ci --ignore-scripts
+          npm run test:ios
 
   verify:
     runs-on: ubuntu-latest
