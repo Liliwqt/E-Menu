@@ -1,10 +1,8 @@
 package com.touch.ordering.ui
 
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -12,7 +10,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.touch.ordering.*
@@ -62,7 +60,8 @@ internal fun MenuPreview() {
     val summary = draft.summary
     MaterialTheme(colorScheme = colors, shapes = Shapes(extraLarge = RoundedCornerShape(10.dp))) {
         Surface(Modifier.fillMaxSize()) {
-            Box(contentAlignment = Alignment.TopCenter, modifier = Modifier.safeDrawingPadding()) {
+            BoxWithConstraints(contentAlignment = Alignment.TopCenter, modifier = Modifier.safeDrawingPadding()) {
+                val columns = catalogColumns(maxWidth.value.toInt(), LocalDensity.current.fontScale)
                 Column(Modifier.widthIn(max = 680.dp).fillMaxSize().padding(24.dp)) {
                     val product = detail
                     val title = when (page) {
@@ -100,7 +99,7 @@ internal fun MenuPreview() {
                                 lines = Cart.add(lines, it, stock)
                                 detail = null
                             }
-                            else -> BrowseMenu(section, { section = it }, { detail = it })
+                            else -> BrowseMenu(section, columns, { section = it }, { detail = it })
                         }
                     }
                     Spacer(Modifier.height(16.dp))
@@ -123,45 +122,25 @@ internal fun MenuPreview() {
     }
 }
 
-/** Let the second group wrap before it can crowd the product name. */
 @Composable
-private fun MenuRow(modifier: Modifier, content: @Composable FlowRowScope.() -> Unit) {
-    FlowRow(
-        modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
-        itemVerticalAlignment = Alignment.CenterVertically,
-        content = content
-    )
-}
-
-@Composable
-private fun BrowseMenu(section: MenuSection<Product>, select: (MenuSection<Product>) -> Unit, open: (Product) -> Unit) {
-    FlowRow(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-        sections.forEach { tab ->
-            val active = tab == section
-            Column(Modifier.selectable(active, role = Role.Tab, onClick = { select(tab) }).width(IntrinsicSize.Max)) {
-                Text(tab.categoryName, Modifier.padding(vertical = 14.dp, horizontal = 4.dp),
-                    fontWeight = if (active) FontWeight.Bold else FontWeight.Normal)
-                HorizontalDivider(thickness = 2.dp, color = if (active) colors.primary else Color.Transparent)
-            }
-        }
-    }
+private fun BrowseMenu(
+    section: MenuSection<Product>, columns: Int,
+    select: (MenuSection<Product>) -> Unit, open: (Product) -> Unit
+) {
+    CatalogTabs(sections, sections.indexOf(section), { select(sections[it]) })
     HorizontalDivider()
-    section.items.forEach { product ->
-        MenuRow(Modifier.clickable(enabled = product.available, role = Role.Button) { open(product) }
-            .padding(vertical = 20.dp)) {
-            Column(Modifier.padding(end = 16.dp)) {
-                Text(product.name, style = MaterialTheme.typography.titleMedium)
-                if (product.sizes.isNotEmpty()) Text("Choose a size", style = MaterialTheme.typography.bodyMedium)
+    section.items.chunked(columns).forEach { row ->
+        Spacer(Modifier.height(16.dp))
+        CatalogRow(row, columns) { product, modifier ->
+            Surface(modifier, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, colors.outlineVariant)) {
+                val price = pesos(product.price)
+                CatalogCard(
+                    product, if (product.sizes.isEmpty()) price else "From $price", { open(product) },
+                    sizeHint = if (product.sizes.isEmpty()) null else "Choose a size",
+                    unavailableLabel = "Sold out"
+                )
             }
-            Text(when {
-                !product.available -> "Sold out"
-                product.sizes.isNotEmpty() -> "From ${pesos(product.price)}"
-                else -> pesos(product.price)
-            }, color = colors.onSurfaceVariant)
         }
-        HorizontalDivider()
     }
 }
 

@@ -27,6 +27,27 @@ import org.junit.Test
 class MenuPreviewTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun phoneCatalogShowsTwoCardsPerRowAndPreservesCategoryAfterOpeningAnItem() {
+        compose.setContent { Box(Modifier.width(390.dp)) { MenuPreview() } }
+        compose.onNodeWithText("Best Sellers").assertIsSelected()
+        compose.onNodeWithText("Drinks").performClick().assertIsSelected()
+        compose.onNodeWithText("Best Sellers").assertIsNotSelected()
+        val latte = compose.onNodeWithText("Iced latte").getUnclippedBoundsInRoot()
+        val tea = compose.onNodeWithText("Lemon iced tea").getUnclippedBoundsInRoot()
+        assertTrue("Cards should share a row: $latte, $tea", latte.top == tea.top && latte.right < tea.left)
+        assertTrue("Both cards should be tappable to the bottom of the row", latte.bottom == tea.bottom)
+        compose.onNodeWithText("Cold brew").assertIsNotEnabled()
+        compose.onNodeWithText("Sold out").assertIsDisplayed()
+        compose.onNodeWithText("Lemon iced tea").performClick()
+        compose.onNodeWithText("Add to cart").performClick()
+        compose.onNodeWithText("Drinks").assertIsSelected()
+        compose.onNodeWithText("Bakery").performClick().assertIsSelected()
+        compose.onNodeWithText("Cheese roll").performClick()
+        compose.onNodeWithText("Add to cart").performClick()
+        compose.onNodeWithText("View cart · 2 items").performClick()
+        compose.onNodeWithText("Total: ₱140.00").assertIsDisplayed()
+    }
+
     @Test fun narrowMenuKeepsProductAndPriceReadableAtDoubleTextSize() {
         compose.setContent {
             CompositionLocalProvider(LocalDensity provides Density(1f, 2f)) {

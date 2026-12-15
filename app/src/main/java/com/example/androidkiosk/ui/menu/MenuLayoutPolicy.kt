@@ -12,5 +12,5 @@ object MenuLayoutPolicy {
         isTablet && isAuthorized && mode != UIMode.PORTRAIT
 
     fun portraitColumns(screenWidthDp: Int, fontScale: Float): Int =
-        if (screenWidthDp < 360 || fontScale >= 1.5f) 1 else 2
+        com.touch.ordering.ui.catalogColumns(screenWidthDp, fontScale)
 }

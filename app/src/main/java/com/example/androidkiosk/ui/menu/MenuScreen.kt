@@ -6,6 +6,8 @@ import com.touch.ordering.Cart
 import com.touch.ordering.menuSections
 import com.touch.ordering.CheckoutDraft
 import com.touch.ordering.MenuQuantityRules
+import com.touch.ordering.ui.CatalogRow
+import com.touch.ordering.ui.CatalogTabs
 import com.touch.ordering.ui.EditableCartLine
 import com.touch.ordering.ui.CartSummaryButton
 import com.touch.ordering.ui.CheckoutLine
@@ -42,6 +44,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -81,7 +85,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
@@ -613,7 +616,6 @@ private fun NewHorizontalMenuContent(
     // Number of item rows to display per category column
     val itemsPerRow = 3
     val itemWidth = 170.dp
-    val itemHeight = 220.dp
     val itemSpacing = 12.dp
 
     // Single continuous LazyRow spanning all categories
@@ -666,20 +668,18 @@ private fun NewHorizontalMenuContent(
 
                     Column(
                         verticalArrangement = Arrangement.spacedBy(itemSpacing),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).verticalScroll(rememberScrollState())
                     ) {
                         chunkedItems.forEach { rowItems ->
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(itemSpacing)
                             ) {
                                 rowItems.forEach { item ->
-                                MenuItemCard(
-                                    item = item,
-                                    modifier = Modifier
-                                        .width(itemWidth)
-                                        .height(itemHeight),
-                                    onClick = { onItemClick(item) }
-                                )
+                                    MenuItemCard(
+                                        item = item,
+                                        modifier = Modifier.width(itemWidth),
+                                        onClick = { onItemClick(item) }
+                                    )
                                 }
                             }
                         }
@@ -761,14 +761,15 @@ private fun PortraitMenuContent(
         }
     }
 
-    // Update selected category based on scroll position
+    // A short final section cannot reach the top even when scrolled all the way down.
     LaunchedEffect(lazyListState, sectionStartIndices) {
-        snapshotFlow { lazyListState.firstVisibleItemIndex }.collect { firstVisible ->
-            val newIndex = sectionStartIndices.indexOfLast { it <= firstVisible }
-            if (newIndex >= 0 && newIndex != selectedCategoryIndex) {
-                selectedCategoryIndex = newIndex
+        snapshotFlow {
+            if (lazyListState.canScrollBackward && !lazyListState.canScrollForward) {
+                sectionStartIndices.lastIndex
+            } else {
+                sectionStartIndices.indexOfLast { it <= lazyListState.firstVisibleItemIndex }
             }
-        }
+        }.collect { selectedCategoryIndex = it }
     }
 
     Column(
@@ -777,63 +778,21 @@ private fun PortraitMenuContent(
             .background(theme.surfaceOverlayColor.copy(alpha = 0.3f))
     ) {
         // ── Top horizontal category panel ──────────────────────────
-        LazyRow(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(theme.surfaceOverlayColor.copy(alpha = 0.15f))
-                .padding(vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp)
-        ) {
-            items(allCategories.size) { index ->
-                val isSelected = index == selectedCategoryIndex
-                val bgColor by androidx.compose.animation.animateColorAsState(
-                    targetValue = if (isSelected)
-                        theme.categorySelectedColor.copy(alpha = 0.2f)
-                    else
-                        Color.Transparent,
-                    animationSpec = tween(200),
-                    label = "portraitCatBg$index"
-                )
-                val iconTint by androidx.compose.animation.animateColorAsState(
-                    targetValue = if (isSelected)
-                        theme.categorySelectedColor
-                    else
-                        theme.categoryUnselectedColor,
-                    animationSpec = tween(200),
-                    label = "portraitCatTint$index"
-                )
-
-                Column(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(bgColor)
-                        .clickable {
-                            selectedCategoryIndex = index
-                            scope.launch {
-                                lazyListState.animateScrollToItem(sectionStartIndices[index])
-                            }
-                        }
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Icon(
-                        imageVector = categoryIcon(allCategories[index].categoryName),
-                        contentDescription = allCategories[index].categoryName,
-                        tint = iconTint,
-                        modifier = Modifier.size(24.dp)
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = allCategories[index].categoryName,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                        color = iconTint,
-                        textAlign = TextAlign.Center,
-                        maxLines = 1
-                    )
+        CatalogTabs(
+            sections = allCategories,
+            selectedIndex = selectedCategoryIndex,
+            onSelect = { index ->
+                scope.launch {
+                    lazyListState.scrollToItem(sectionStartIndices[index])
+                    selectedCategoryIndex = index
                 }
-            }
+            },
+            modifier = Modifier.background(theme.surfaceOverlayColor.copy(alpha = 0.15f))
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            accent = theme.categorySelectedColor,
+            inactive = theme.categoryUnselectedColor
+        ) { name, tint ->
+            Icon(categoryIcon(name), contentDescription = null, tint = tint, modifier = Modifier.size(24.dp))
         }
 
         // ── Divider between category panel and content ─────────────
@@ -873,26 +832,15 @@ private fun PortraitMenuContent(
                     count = chunkedItems.size,
                     key = { rowIndex -> "items_${catIndex}_row_$rowIndex" }
                 ) { rowIndex ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = itemSpacing),
-                        horizontalArrangement = Arrangement.spacedBy(itemSpacing)
-                    ) {
-                        chunkedItems[rowIndex].forEach { item ->
-                            MenuItemCard(
-                                item = item,
-                                modifier = Modifier.weight(1f),
-                                compactRow = itemsPerRow == 1,
-                                onClick = { onItemClick(item) }
-                            )
-                        }
-                        // Fill remaining space if row is not full
-                        val remaining = itemsPerRow - chunkedItems[rowIndex].size
-                        repeat(remaining) {
-                            Spacer(modifier = Modifier.weight(1f))
-                        }
+                    CatalogRow(chunkedItems[rowIndex], itemsPerRow) { item, cardModifier ->
+                        MenuItemCard(
+                            item = item,
+                            modifier = cardModifier,
+                            compactRow = itemsPerRow == 1,
+                            onClick = { onItemClick(item) }
+                        )
                     }
+                    Spacer(Modifier.height(itemSpacing))
                 }
 
                 // ── Section divider (except after last category) ────────

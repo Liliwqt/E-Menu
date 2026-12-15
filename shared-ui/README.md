@@ -19,12 +19,21 @@ The **Security and build checks** workflow runs the desktop suite with Xvfb and 
 - `:shared` provides menu sections, product selection, cart and checkout validation. Android and desktop use the JVM artifact. The iOS targets use Kotlin/Native.
 - Android compiles `shared-ui/src/commonMain/kotlin` with AndroidX Compose. `rememberProductDetails` feeds both `ProductOptions` and `ProductActions`, so the Android overlay can scroll independently of its pinned footer. The compact selector shows price differences; preview rows show full prices. Sold-out sizes are disabled. Changing size resets the quantity, while tapping the current size keeps it. The stepper offers only the remaining quantity after accounting for that size in the cart.
 - The cart summary, checkout name field and itemized review are shared too. `EditableCartLine` shows the same size, unit price and subtotal as checkout. Both Remove and decrementing to zero target just that line.
-- Android supplies validated thumbnails, currency formatting and live stock. Its browsing layouts, Firebase integration, device registration and payments remain native. Android-only builds do not require the opt-in flag.
+- `CatalogTabs`, `CatalogRow` and `CatalogCard` share accessible category selection, row sizing and disabled product actions. Phones and the preview use one column below 360 dp or at 150% text and above, otherwise two. Android scrolls through continuous sections; the preview filters to the selected category. Android retains its tablet layouts, native theme, validated thumbnails, currency formatting and live stock.
+- Firebase integration, device registration and payments remain Android-only. Android builds do not require the opt-in flag.
 - The desktop and iOS preview targets add `src/previewMain/kotlin` to their common sources. Neither the sample catalog nor preview navigation is part of the Android source set. No credential, order submission, payment or service configuration belongs in this preview.
+
+## Before connecting an iOS device
+
+Keep the offline target separate. Start with a read-only client against the Firebase emulators, not a production project:
+
+1. Sign in with the native Firebase client. Resolve only `kioskEnrollments/{uid}` for the signed-in UID. Require an active enrollment and take the company and branch from it, never from a deep link or the sample catalog.
+2. Read only that branch's `categories` and `inventory`. Device reads also require an active branch `kiosks/{uid}` record under the current rules. Test missing, inactive, revoked and cross-branch access. Stop listeners and clear the previous catalog, cart and name on revocation or an identity/branch change. Never fall back to sample data on an authorization error.
+3. Keep checkout disabled until the backend verifies the Firebase ID token, enrollment, branch lifecycle and plan for the iOS flow. Resolve the existing Android-specific order source on the server before enabling iOS orders. Do not ship service-account or payment secrets in a client.
 
 ## Apple Silicon simulator host
 
-The macOS job in **Security and build checks** links the Kotlin/Native framework, generates the Xcode project and runs `OfflineMenuUITests` on an available iPhone simulator. The test launches the app, uses accessibility labels to choose a Large iced latte and checks the cart line and ₱145.00 total. This tests the offline preview only, not an enrolled device or a live checkout.
+The macOS job in **Security and build checks** links the Kotlin/Native framework, generates the Xcode project and runs `OfflineMenuUITests` on an available iPhone simulator. The test switches to Drinks, checks that Lemon iced tea appears, uses accessibility labels to choose a Large iced latte and checks the cart line and ₱145.00 total. This tests the offline preview only, not an enrolled device or a live checkout.
 
 The `iosPreview` SwiftUI host presents `menuViewController()` from the static `MenuPreview` framework. It targets arm64 iPhone and iPad simulators only. It has no Firebase configuration, provisioning, payments or distribution target. The framework already includes the shared logic; do not link `MenuOrdering` again.
 

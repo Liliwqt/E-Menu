@@ -14,6 +14,9 @@ final class OfflineMenuTests: XCTestCase {
             return match
         }
 
+        visible("Drinks").tap()
+        // The latte is also featured, so check an item exclusive to Drinks first.
+        XCTAssertTrue(visible("Lemon iced tea").isHittable)
         visible("Iced latte").tap()
         visible("Large").tap()
         visible("Add to cart").tap()
