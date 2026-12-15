@@ -1,0 +1,29 @@
+name: OfflineMenu
+options:
+  deploymentTarget:
+    iOS: '16.0'
+targets:
+  OfflineMenu:
+    type: application
+    platform: iOS
+    sources: [Sources]
+    dependencies:
+      - framework: ../shared-ui/build/bin/iosSimulatorArm64/debugFramework/MenuPreview.framework
+        embed: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.touch.ordering.offlinepreview
+        SUPPORTED_PLATFORMS: iphonesimulator
+        ARCHS: arm64
+        SWIFT_VERSION: '5.0'
+        TARGETED_DEVICE_FAMILY: '1,2'
+        CODE_SIGNING_ALLOWED: 'NO'
+        INFOPLIST_FILE: Info.plist
+        OTHER_LDFLAGS: '$(inherited) -lsqlite3'
+schemes:
+  OfflineMenu:
+    build:
+      targets:
+        OfflineMenu: all
+    run:
+      config: Debug

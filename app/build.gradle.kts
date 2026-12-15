@@ -14,9 +14,11 @@ val keystorePropertiesFile = rootProject.file("keystore.properties")
 val keystoreProperties = Properties().apply {
     if (keystorePropertiesFile.exists()) load(keystorePropertiesFile.inputStream())
 }
-val orderApiUrl = providers.gradleProperty("orderApiUrl")
-    .orElse("https://e-menu-web-production.up.railway.app")
-    .get()
+// An override must never silently send enrolled devices' Firebase tokens to another origin.
+val orderApiUrl = "https://e-menu-web-production.up.railway.app"
+require(providers.gradleProperty("orderApiUrl").getOrElse(orderApiUrl).removeSuffix("/") == orderApiUrl) {
+    "Untrusted orderApiUrl. Review backend origin changes before building."
+}
 val adminPanelUrl = providers.gradleProperty("adminPanelUrl")
     .orElse("https://touch-menu-web.online")
     .get()

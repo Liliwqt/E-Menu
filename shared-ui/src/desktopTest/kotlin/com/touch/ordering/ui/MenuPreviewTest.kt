@@ -10,9 +10,12 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertTrue
@@ -37,6 +40,28 @@ class MenuPreviewTest {
         compose.onNodeWithText("View cart · 1 item").assertIsDisplayed()
     }
 
+    @Test fun productQuantityResetsOnSizeChangeAndCountsOnlyRemainingStock() {
+        compose.setContent { MenuPreview() }
+        compose.onNodeWithText("Iced latte").performClick()
+        compose.onNodeWithContentDescription("Decrease quantity of Iced latte (Medium)").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("Increase quantity of Iced latte (Medium)").performClick()
+        compose.onNodeWithText("₱240.00 total").assertIsDisplayed()
+        compose.onNodeWithText("Large").performClick()
+        compose.onNodeWithContentDescription("Decrease quantity of Iced latte (Large)").assertIsNotEnabled()
+        compose.onNodeWithText("Add to cart").performClick()
+        compose.onNodeWithText("Drinks").performClick()
+        compose.onNodeWithText("Iced latte").performClick()
+        compose.onNodeWithText("Large").performClick()
+        compose.onNodeWithContentDescription("Increase quantity of Iced latte (Large), maximum reached, only 2 in stock")
+            .assertIsNotEnabled()
+        compose.onNodeWithText("1 in cart · 1 more available").assertIsDisplayed()
+        compose.onNodeWithText("Medium").performClick()
+        compose.onNodeWithContentDescription("Increase quantity of Iced latte (Medium)").performClick()
+        compose.onNodeWithText("Add to cart").performClick()
+        compose.onNodeWithText("View cart · 3 items").performClick()
+        compose.onNodeWithText("Total: ₱385.00").assertIsDisplayed()
+    }
+
     @Test fun reachingTheLargeStockLimitLeavesMediumAvailable() {
         compose.setContent { MenuPreview() }
         repeat(2) {
@@ -51,6 +76,81 @@ class MenuPreviewTest {
         compose.onNodeWithText("Add to cart").assertIsEnabled().performClick()
         compose.onNodeWithText("View cart · 3 items").performClick()
         compose.onNodeWithText("Total: ₱410.00").assertIsDisplayed()
+    }
+
+    @Test fun cartEditsRespectStockAndClearTheNameWhenTheLastItemIsRemoved() {
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1f, 2f)) {
+                Box(Modifier.width(320.dp)) { MenuPreview() }
+            }
+        }
+        fun openCart() {
+            compose.onNodeWithText("Iced latte").performScrollTo().performClick()
+            compose.onNodeWithText("Large").performScrollTo().performClick()
+            compose.onNodeWithText("Add to cart").performScrollTo().performClick()
+            compose.onNodeWithText("View cart · 1 item").performClick()
+        }
+        openCart()
+        compose.onNode(hasSetTextAction()).performScrollTo().performTextReplacement("Alex")
+        compose.onNodeWithContentDescription("Increase quantity of Iced latte (Large)")
+            .performScrollTo().assertIsDisplayed().performClick()
+        compose.onNodeWithContentDescription("Increase quantity of Iced latte (Large), maximum reached, only 2 in stock")
+            .assertIsNotEnabled()
+        compose.onNodeWithText("Review order").performScrollTo().performClick()
+        compose.onNodeWithText("2 × ₱145.00 each").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Total: ₱290.00").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Edit cart").performClick()
+        repeat(2) {
+            compose.onNodeWithContentDescription("Decrease quantity of Iced latte (Large)")
+                .performScrollTo().performClick()
+        }
+        compose.onNodeWithText("Your cart is empty").assertIsDisplayed()
+        compose.onNodeWithText("Back to menu").performClick()
+        openCart()
+        compose.onNodeWithText("Review order").performScrollTo().assertIsNotEnabled()
+    }
+
+    @Test fun reviewValidatesTheNameAndKeepsTheSizePriceWhenEditing() {
+        compose.setContent { MenuPreview() }
+        compose.onNodeWithText("Iced latte").performClick()
+        compose.onNodeWithText("Large").performClick()
+        compose.onNodeWithText("Add to cart").performClick()
+        compose.onNodeWithText("View cart · 1 item").performClick()
+        compose.onNodeWithText("Review order").assertIsNotEnabled()
+        val name = compose.onNode(hasSetTextAction())
+        name.performTextReplacement("A".repeat(81))
+        compose.onNodeWithText("Customer name must be 80 characters or fewer").assertIsDisplayed()
+        compose.onNodeWithText("Review order").assertIsNotEnabled()
+        name.performTextReplacement("  Alex  ")
+        compose.onNodeWithText("Review order").performClick()
+        compose.onNodeWithText("Order for Alex").assertIsDisplayed()
+        compose.onNodeWithText("Iced latte · Large").assertIsDisplayed()
+        compose.onNodeWithText("Total: ₱145.00").assertIsDisplayed()
+        compose.onNodeWithText("Edit cart").performClick()
+        compose.onNodeWithText("Review order").assertIsEnabled()
+        compose.onNodeWithText("Remove").performClick()
+        compose.onNodeWithText("Your cart is empty").assertIsDisplayed()
+    }
+
+    @Test fun finishClearsTheCartAndNameAtDoubleTextSize() {
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1f, 2f)) {
+                Box(Modifier.width(320.dp)) { MenuPreview() }
+            }
+        }
+        fun openCart() {
+            compose.onNodeWithText("Iced latte").performScrollTo().performClick()
+            compose.onNodeWithText("Add to cart").performScrollTo().performClick()
+            compose.onNodeWithText("View cart · 1 item").performClick()
+        }
+        openCart()
+        compose.onNode(hasSetTextAction()).performScrollTo().performTextReplacement("Alex")
+        compose.onNodeWithText("Review order").performScrollTo().performClick()
+        compose.onNodeWithText("1 × ₱120.00 each").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Finish preview").performScrollTo().performClick()
+        compose.onNodeWithText("View cart").assertIsDisplayed()
+        openCart()
+        compose.onNodeWithText("Review order").performScrollTo().assertIsNotEnabled()
     }
 
     @Test fun browseChooseSizeAndReviewCart() {

@@ -18,6 +18,8 @@ import androidx.compose.ui.unit.dp
 import com.touch.ordering.*
 import kotlin.math.roundToLong
 
+private enum class CartPage { MENU, EDIT, REVIEW }
+
 private data class Size(override val priceModifier: Double) : MenuSize
 private data class Product(
     override val categoryName: String,
@@ -52,23 +54,47 @@ private fun pesos(amount: Double): String {
 internal fun MenuPreview() {
     var section by remember { mutableStateOf(sections.first()) }
     var detail by remember { mutableStateOf<Product?>(null) }
-    var cartOpen by remember { mutableStateOf(false) }
+    var page by remember { mutableStateOf(CartPage.MENU) }
     var lines by remember { mutableStateOf(emptyList<CartLine<Product>>()) }
-    val summary = Cart.summary(lines)
+    var name by rememberCheckoutName(lines)
+    val draft = remember(lines, name) { CheckoutDraft(lines, name) }
+    val summary = draft.summary
     MaterialTheme(colorScheme = colors, shapes = Shapes(extraLarge = RoundedCornerShape(10.dp))) {
         Surface(Modifier.fillMaxSize()) {
             Box(contentAlignment = Alignment.TopCenter, modifier = Modifier.safeDrawingPadding()) {
                 Column(Modifier.widthIn(max = 680.dp).fillMaxSize().padding(24.dp)) {
                     val product = detail
-                    val title = if (cartOpen) "Your cart" else product?.name ?: "Menu"
+                    val title = when (page) {
+                        CartPage.MENU -> product?.name ?: "Menu"
+                        CartPage.EDIT -> "Your cart"
+                        CartPage.REVIEW -> "Order for ${draft.customerName}"
+                    }
                     val scroll = rememberScrollState()
-                    LaunchedEffect(cartOpen, product, section) { scroll.scrollTo(0) }
+                    LaunchedEffect(page, product, section) { scroll.scrollTo(0) }
                     Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll)) {
                         Text(title, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
                         Text("Offline preview · Sample items only", color = colors.onSurfaceVariant)
                         Spacer(Modifier.height(24.dp))
                         when {
-                            cartOpen -> CartReview(lines, summary) { lines = Cart.setQuantity(lines, it, 0, stock) }
+                            page == CartPage.REVIEW -> {
+                                draft.items.forEach { CheckoutLine(it, ::pesos, Modifier.padding(vertical = 8.dp)) }
+                                HorizontalDivider()
+                                OrderTotal(summary)
+                                Text("No order will be sent or payment taken.", Modifier.padding(vertical = 16.dp))
+                                PreviewButton("Finish preview") {
+                                    lines = emptyList()
+                                    page = CartPage.MENU
+                                }
+                            }
+                            page == CartPage.EDIT -> {
+                                CartReview(lines, summary) { line, quantity ->
+                                    lines = Cart.setQuantity(lines, line, quantity, stock)
+                                }
+                                if (lines.isNotEmpty()) {
+                                    CheckoutNameField(name, { name = it }, draft, Modifier.padding(vertical = 16.dp))
+                                    PreviewButton("Review order", draft.canConfirm) { page = CartPage.REVIEW }
+                                }
+                            }
                             product != null -> ProductDetails(product, lines) {
                                 lines = Cart.add(lines, it, stock)
                                 detail = null
@@ -77,15 +103,18 @@ internal fun MenuPreview() {
                         }
                     }
                     Spacer(Modifier.height(16.dp))
-                    if (cartOpen || product != null) {
+                    if (page != CartPage.MENU || product != null) {
                         OutlinedButton(
-                            onClick = { cartOpen = false; detail = null },
+                            onClick = {
+                                page = if (page == CartPage.REVIEW) CartPage.EDIT else CartPage.MENU
+                                detail = null
+                            },
                             modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
                             shape = MaterialTheme.shapes.small
-                        ) { Text("Back to menu") }
+                        ) { Text(if (page == CartPage.REVIEW) "Edit cart" else "Back to menu") }
                     } else {
                         CartSummaryButton(summary, pesos(summary.total), ButtonDefaults.buttonColors(),
-                            onViewCart = { cartOpen = true }, modifier = Modifier.fillMaxWidth())
+                            onViewCart = { page = CartPage.EDIT }, modifier = Modifier.fillMaxWidth())
                     }
                 }
             }
@@ -138,7 +167,8 @@ private fun BrowseMenu(section: MenuSection<Product>, select: (MenuSection<Produ
 @Composable
 private fun ProductDetails(product: Product, lines: List<CartLine<Product>>, add: (CartLine<Product>) -> Unit) {
     var size by remember(product) { mutableStateOf("") }
-    val choice = ProductSelection(product, stock["${product.categoryName}/${product.id}"], size)
+    var quantity by remember(product, size) { mutableIntStateOf(1) }
+    val choice = ProductSelection(product, stock["${product.categoryName}/${product.id}"], size, quantity, lines)
     if (product.sizes.isEmpty()) Text(pesos(choice.price), style = MaterialTheme.typography.titleLarge)
     Column(Modifier.selectableGroup()) {
         product.sizes.forEach { (name, option) ->
@@ -153,29 +183,43 @@ private fun ProductDetails(product: Product, lines: List<CartLine<Product>>, add
             }
         }
     }
-    val count = lines.firstOrNull { it.menuItem == product && it.selectedSize == choice.size }?.quantity ?: 0
-    val line = choice.line?.takeIf { count < choice.limit.maxQuantity }
-    if (line == null) Text("No more available for this order")
-    Spacer(Modifier.height(24.dp))
-    Button(onClick = { line?.let(add) }, enabled = line != null, shape = MaterialTheme.shapes.small,
-        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("Add to cart") }
+    val line = choice.line
+    Text(QuantityLabels.availabilityText(choice), color = colors.onSurfaceVariant)
+    MenuRow(Modifier.padding(vertical = 16.dp)) {
+        QuantityStepper(product, choice.size, choice.quantity, choice.limit, { quantity = it },
+            maximum = choice.remaining, enabled = line != null)
+        if (line != null && line.quantity > 1) {
+            Text("${pesos(line.subtotal)} total", style = MaterialTheme.typography.titleMedium)
+        }
+    }
+    PreviewButton("Add to cart", enabled = line != null) { line?.let(add) }
 }
 
 @Composable
-private fun CartReview(lines: List<CartLine<Product>>, summary: CartSummary, remove: (CartLine<Product>) -> Unit) {
+private fun CartReview(lines: List<CartLine<Product>>, summary: CartSummary, update: (CartLine<Product>, Int) -> Unit) {
     if (lines.isEmpty()) {
         Text("Your cart is empty")
         return
     }
     lines.forEach { line ->
-        MenuRow(Modifier.padding(vertical = 12.dp)) {
-            Column(Modifier.padding(end = 16.dp)) {
-                Text(line.displayName, style = MaterialTheme.typography.titleMedium)
-                Text("${line.quantity} × ${pesos(line.price)}")
-            }
-            TextButton(onClick = { remove(line) }) { Text("Remove") }
+        CheckoutLine(line, ::pesos, Modifier.padding(top = 12.dp))
+        MenuRow(Modifier.padding(vertical = 8.dp)) {
+            QuantityStepper(line.menuItem, line.selectedSize, line.quantity, line.limit(stock),
+                onChange = { update(line, it) }, minimum = 0)
+            TextButton(onClick = { update(line, 0) }) { Text("Remove") }
         }
         HorizontalDivider()
     }
+    OrderTotal(summary)
+}
+
+@Composable
+private fun PreviewButton(label: String, enabled: Boolean = true, onClick: () -> Unit) {
+    Button(onClick = onClick, enabled = enabled, shape = MaterialTheme.shapes.small,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text(label) }
+}
+
+@Composable
+private fun OrderTotal(summary: CartSummary) {
     Text("Total: ${pesos(summary.total)}", Modifier.padding(top = 24.dp), style = MaterialTheme.typography.titleLarge)
 }

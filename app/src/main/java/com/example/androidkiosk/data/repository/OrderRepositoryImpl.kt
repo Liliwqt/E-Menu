@@ -1,9 +1,7 @@
 package com.example.androidkiosk.data.repository
 
 import com.touch.ordering.Cart
-import com.example.androidkiosk.BuildConfig
 import com.example.androidkiosk.admin.AuthManager
-import com.example.androidkiosk.domain.repository.OrderSubmissionException
 import com.example.androidkiosk.domain.repository.OrderRepository
 import com.example.androidkiosk.model.Order
 import com.example.androidkiosk.model.PaymentMethod
@@ -17,16 +15,11 @@ import com.google.firebase.database.ValueEventListener
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.tasks.await
 import timber.log.Timber
 import java.util.UUID
-import java.net.HttpURLConnection
-import java.net.URL
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.double
 import kotlinx.serialization.json.long
@@ -41,6 +34,7 @@ class OrderRepositoryImpl @Inject constructor(
     private val branchPathProvider: BranchPathProvider
 ) : OrderRepository {
 
+    private val client = OrderHttpClient()
     private val _subscriptionEndAt = MutableStateFlow<Long?>(null)
     override val subscriptionEndAt: StateFlow<Long?> = _subscriptionEndAt.asStateFlow()
     private val _lifecycleNotice = MutableStateFlow<String?>(null)
@@ -135,34 +129,9 @@ class OrderRepositoryImpl @Inject constructor(
             }
             val token = authManager.idToken()
             val body = orderRequestJson(order, branchPathProvider.companyId, branchPathProvider.branchId)
-            val response = withContext(Dispatchers.IO) {
-                val connection = (URL(BuildConfig.ORDER_API_URL.trimEnd('/') + "/api/orders")
-                    .openConnection() as HttpURLConnection)
-                try {
-                    connection.requestMethod = "POST"
-                    connection.connectTimeout = 10000
-                    connection.readTimeout = 25000
-                    connection.doOutput = true
-                    connection.setRequestProperty("Authorization", "Bearer $token")
-                    connection.setRequestProperty("Content-Type", "application/json")
-                    connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-                    val status = connection.responseCode
-                    val responseText = (if (status in 200..299) connection.inputStream
-                    else connection.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
-                    if (status !in 200..299) {
-                        val detail = runCatching {
-                            Json.parseToJsonElement(responseText).jsonObject["detail"]
-                                ?.jsonPrimitive?.content
-                        }.getOrNull()
-                        throw OrderSubmissionException(detail ?: "Order service unavailable ($status). Retry with the same order.",
-                            mayBePending = status >= 500 || status in setOf(408, 429))
-                    }
-                    responseText
-                } finally {
-                    connection.disconnect()
-                }
+            val result = withContext(Dispatchers.IO) {
+                client.request("/api/orders", "POST", token, body)
             }
-            val result = Json.parseToJsonElement(response).jsonObject
             check(result["orderId"]?.jsonPrimitive?.content == order.id) {
                 "Order confirmation did not match the submitted order"
             }
@@ -211,34 +180,7 @@ class OrderRepositoryImpl @Inject constructor(
         withContext(Dispatchers.IO) {
             check(authManager.authorizationState.value.isAuthorized) { "This device is not registered" }
             val token = authManager.idToken()
-            val connection = URL(BuildConfig.ORDER_API_URL.trimEnd('/') + path).openConnection() as HttpURLConnection
-            try {
-                connection.useCaches = false
-                connection.requestMethod = method
-                connection.connectTimeout = 10000
-                connection.readTimeout = 25000
-                connection.setRequestProperty("Authorization", "Bearer $token")
-                connection.setRequestProperty("Content-Type", "application/json")
-                if (body != null) {
-                    connection.doOutput = true
-                    connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-                }
-                val status = connection.responseCode
-                val responseText = (if (status in 200..299) connection.inputStream else connection.errorStream)
-                    ?.bufferedReader()?.use { it.readText() }.orEmpty()
-                if (status !in 200..299) {
-                    val detail = runCatching {
-                        Json.parseToJsonElement(responseText).jsonObject["detail"]?.jsonPrimitive?.content
-                    }.getOrNull()
-                    throw com.example.androidkiosk.domain.repository.PaymentOperationException(
-                        detail ?: "Payment service unavailable ($status)",
-                        mayBePending = connection.getHeaderField("X-Payment-Operation") != "not-started"
-                    )
-                }
-                Json.parseToJsonElement(responseText).jsonObject
-            } finally {
-                connection.disconnect()
-            }
+            client.request(path, method, token, body)
         }
 
     private fun parseQrCheckout(result: kotlinx.serialization.json.JsonObject, expectedOrderId: String): QrCheckoutSession {
@@ -304,6 +246,4 @@ class OrderRepositoryImpl @Inject constructor(
 
     private fun String.isFirebasePathSegment(): Boolean =
         isNotBlank() && none { it == '.' || it == '#' || it == '$' || it == '[' || it == ']' || it == '/' }
-
-    private companion object { const val DEFAULT_STOCK_SIZE = "Medium" }
 }

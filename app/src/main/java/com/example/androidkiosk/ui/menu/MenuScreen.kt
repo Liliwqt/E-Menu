@@ -7,6 +7,10 @@ import com.touch.ordering.menuSections
 import com.touch.ordering.CheckoutDraft
 import com.touch.ordering.MenuQuantityRules
 import com.touch.ordering.ui.CartSummaryButton
+import com.touch.ordering.ui.QuantityStepper
+import com.touch.ordering.ui.CheckoutLine
+import com.touch.ordering.ui.CheckoutNameField
+import com.touch.ordering.ui.rememberCheckoutName
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -24,7 +28,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -42,12 +45,10 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Logout
-import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -57,8 +58,6 @@ import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -173,10 +172,8 @@ fun MenuScreen(
     // in-memory cart with it. See MenuNavigation.
     var navState by remember { mutableStateOf(MenuNavigation.MenuState()) }
 
-    // Hoisted out of CheckoutOverlay so closing and reopening checkout no longer discards a
-    // half-typed customer name. It was a private remember, so any detour through the cart
-    // silently threw away what the customer had typed.
-    var customerName by remember { mutableStateOf("") }
+    // A checkout detour keeps the draft; an empty cart or lost authorization ends it.
+    var customerName by rememberCheckoutName(cartItems, authorizationState.uid.takeIf { isAuthorized })
 
     // Asks before Back discards a cart the customer has already built.
     var showExitConfirmation by remember { mutableStateOf(false) }
@@ -414,6 +411,7 @@ fun MenuScreen(
             if (isAuthorized) {
                 ItemDetailOverlay(
                     item = item,
+                    cartItems = cartItems,
                     stockBySize = inventoryStock["${item.categoryName}/${item.id}"],
                     onDismiss = { closeTopStage() },
                     onAddToCart = { menuItem, quantity, size ->
@@ -1238,63 +1236,12 @@ private fun CartListItem(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    val atLimit = cartItem.quantity >= quantityLimit.maxQuantity
-                    // Circular neumorphic stepper and remove controls, matching the +/− buttons
-                    // in the item detail overlay. The IconButtons are made transparent so the
-                    // raised card behind them is what actually shows — a tonal button painted its
-                    // own container and flattened the effect, the same problem the size chips had.
-                    GlassCard(shape = CircleShape, elevation = 2.dp) {
-                        IconButton(
-                            onClick = { onUpdateQuantity(cartItem, cartItem.quantity - 1) },
-                            modifier = Modifier.size(48.dp),
-                            colors = IconButtonDefaults.iconButtonColors(
-                                containerColor = Color.Transparent,
-                                contentColor = itemTheme.accentColor
-                            )
-                        ) {
-                            Icon(
-                                Icons.Default.Remove,
-                                contentDescription = CartPresentation.decreaseContentDescription(
-                                    cartItem.menuItem,
-                                    cartItem.selectedSize
-                                ),
-                                tint = itemTheme.accentColor,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                    }
-
-                    Text(
-                        text = "${cartItem.quantity}",
-                        modifier = Modifier.widthIn(min = 28.dp),
-                        textAlign = TextAlign.Center,
-                        fontWeight = FontWeight.Bold
-                    )
-
-                    GlassCard(shape = CircleShape, elevation = 2.dp) {
-                        IconButton(
-                            onClick = { onUpdateQuantity(cartItem, cartItem.quantity + 1) },
-                            enabled = !atLimit,
-                            modifier = Modifier.size(48.dp),
-                            colors = IconButtonDefaults.iconButtonColors(
-                                containerColor = Color.Transparent,
-                                contentColor = itemTheme.accentColor,
-                                disabledContentColor = itemTheme.secondaryTextColor.copy(alpha = 0.5f)
-                            )
-                        ) {
-                            Icon(
-                                Icons.Default.Add,
-                                contentDescription = CartPresentation.increaseContentDescription(
-                                    item = cartItem.menuItem,
-                                    selectedSize = cartItem.selectedSize,
-                                    atLimit = atLimit,
-                                    limit = quantityLimit
-                                ),
-                                tint = itemTheme.accentColor,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                    }
+                    QuantityStepper(
+                        cartItem.menuItem, cartItem.selectedSize, cartItem.quantity, quantityLimit,
+                        onChange = { onUpdateQuantity(cartItem, it) },
+                        minimum = 0,
+                        color = itemTheme.accentColor
+                    ) { button -> GlassCard(shape = CircleShape, elevation = 2.dp, content = button) }
 
                     IconButton(
                         onClick = { onRemove(cartItem) },
@@ -1323,7 +1270,6 @@ private fun CheckoutOverlay(
 ) {
     val cartItems by viewModel.cartItems.collectAsState()
     val draft = remember(cartItems, customerName) { CheckoutDraft(cartItems, customerName) }
-    val nameError = draft.nameError?.takeIf { customerName.isNotEmpty() }
 
     Box(
         modifier = Modifier
@@ -1379,21 +1325,12 @@ private fun CheckoutOverlay(
                     color = checkoutTheme.outlineVariantColor
                 )
 
-                // ─── Customer Name Input ─────────────────────────────
-                OutlinedTextField(
+                CheckoutNameField(
                     value = customerName,
                     onValueChange = onCustomerNameChange,
-                    label = { Text("Customer Name") },
-                    isError = nameError != null,
-                    supportingText = if (nameError != null) { { Text(nameError) } } else null,
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 8.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = checkoutTheme.accentColor,
-                        focusedLabelColor = checkoutTheme.accentColor
-                    )
+                    draft = draft,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                    accent = checkoutTheme.accentColor
                 )
 
                 LazyColumn(
@@ -1403,33 +1340,16 @@ private fun CheckoutOverlay(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(draft.items) { item ->
-                        FlowRow(
+                        CheckoutLine(
+                            line = item,
+                            formatPrice = CartPresentation::formatPrice,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .background(checkoutTheme.surfaceOverlayColor, RoundedCornerShape(10.dp))
                                 .padding(horizontal = 14.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            itemVerticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.padding(end = 8.dp)) {
-                                Text(
-                                    text = CartPresentation.displayName(item),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = "${item.quantity} × ${CartPresentation.formatPrice(item.price)} each",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = checkoutTheme.secondaryTextColor
-                                )
-                            }
-                            Text(
-                                text = CartPresentation.formatPrice(CartPresentation.lineSubtotal(item)),
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = checkoutTheme.accentColor
-                            )
-                        }
+                            accent = checkoutTheme.accentColor,
+                            secondary = checkoutTheme.secondaryTextColor
+                        )
                     }
                 }
                 val total = draft.summary.total

@@ -164,7 +164,7 @@ class MenuViewModel @Inject constructor(
     fun addToCartWithQuantity(item: MenuItem, quantity: Int, selectedSize: String = "") {
         _cartItems.update { lines ->
             val stock = inventoryStock.value
-            val choice = ProductSelection(item, stock["${item.categoryName}/${item.id}"], selectedSize, quantity)
+            val choice = ProductSelection(item, stock["${item.categoryName}/${item.id}"], selectedSize, quantity, lines)
             choice.line?.let { Cart.add(lines, it, stock) } ?: lines
         }
     }

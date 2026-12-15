@@ -20,9 +20,10 @@ data class CartLine<T : CartProduct>(
     val sizeLabel: String? get() = selectedSize.ifBlank { null }
     val displayName: String get() = sizeLabel?.let { "${menuItem.name} · $it" } ?: menuItem.name
 
-    internal fun matches(other: CartLine<*>): Boolean =
-        menuItem.categoryName == other.menuItem.categoryName &&
-            menuItem.id == other.menuItem.id && selectedSize == other.selectedSize
+    internal fun matches(other: CartLine<*>) = matches(other.menuItem, other.selectedSize)
+
+    internal fun matches(item: CartProduct, size: String): Boolean =
+        menuItem.categoryName == item.categoryName && menuItem.id == item.id && selectedSize == size
 
     fun limit(stock: InventoryStock) = Cart.limit(menuItem, selectedSize, stock)
 }

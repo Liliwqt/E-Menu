@@ -9,7 +9,6 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.border
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -18,12 +17,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -31,10 +31,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -64,14 +62,16 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.example.androidkiosk.R
+import com.example.androidkiosk.model.CartItem
 import com.example.androidkiosk.model.MenuItem
 import com.example.androidkiosk.ui.animation.MotionTokens
 import com.example.androidkiosk.ui.menu.CartPresentation
+import com.touch.ordering.ui.QuantityLabels
+import com.touch.ordering.ui.QuantityStepper
 import com.touch.ordering.ProductSelection
 import com.touch.ordering.MenuQuantityRules
 import com.example.androidkiosk.ui.theme.LocalBackgroundTheme
@@ -87,6 +87,7 @@ fun ItemDetailOverlay(
     item: MenuItem,
     stockBySize: Map<String, Int>?,
     initialSelectedSize: String = "",
+    cartItems: List<CartItem> = emptyList(),
     onDismiss: () -> Unit,
     onAddToCart: (MenuItem, Int, String) -> Unit
 ) {
@@ -100,11 +101,10 @@ fun ItemDetailOverlay(
         mutableStateOf(initialSelectedSize)
     }
     val scope = rememberCoroutineScope()
-    val choice = ProductSelection(item, stockBySize, requestedSize, requestedQuantity)
+    val choice = ProductSelection(item, stockBySize, requestedSize, requestedQuantity, cartItems)
     val selectedSize = choice.size
     val quantity = choice.quantity
     val sizeLimit = choice.limit
-    val maxQuantity = sizeLimit.maxQuantity
     val effectivePrice = choice.price
     val detailTheme = LocalBackgroundTheme.current
     val configuration = LocalConfiguration.current
@@ -356,7 +356,7 @@ fun ItemDetailOverlay(
                                 Spacer(modifier = Modifier.height(12.dp))
                             }
                             val trackedStock = sizeLimit.trackedStock
-                            val availabilityText = CartPresentation.availabilityText(sizeLimit)
+                            val availabilityText = QuantityLabels.availabilityText(choice)
                             val isOutOfStock = trackedStock != null && trackedStock <= 0
                             Text(
                                 text = availabilityText,
@@ -382,73 +382,24 @@ fun ItemDetailOverlay(
                                 .background(detailTheme.surfaceOverlayColor)
                                 .padding(horizontal = 20.dp, vertical = 12.dp)
                         ) {
-                            Row(
+                            FlowRow(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                itemVerticalAlignment = Alignment.CenterVertically
                             ) {
-                                Row(
-                                    modifier = Modifier
-                                        .padding(horizontal = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    GlassCard(shape = androidx.compose.foundation.shape.CircleShape, elevation = 2.dp) {
-                                        FilledTonalIconButton(
-                                            onClick = { if (quantity > 1) requestedQuantity = quantity - 1 },
-                                            enabled = item.available && quantity > 1,
-                                            modifier = Modifier.size(48.dp),
-                                            colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                                containerColor = Color.Transparent,
-                                                contentColor = detailTheme.primaryTextColor,
-                                                disabledContentColor = detailTheme.secondaryTextColor
-                                            )
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Remove,
-                                                contentDescription = CartPresentation.decreaseContentDescription(
-                                                    item,
-                                                    selectedSize
-                                                )
-                                            )
-                                        }
-                                    }
-                                    Text(
-                                        text = "$quantity",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = detailTheme.primaryTextColor,
-                                        textAlign = TextAlign.Center,
-                                        modifier = Modifier.width(32.dp)
-                                    )
-                                    GlassCard(shape = androidx.compose.foundation.shape.CircleShape, elevation = 2.dp) {
-                                        FilledTonalIconButton(
-                                            onClick = { if (quantity < maxQuantity) requestedQuantity = quantity + 1 },
-                                            enabled = item.available && quantity < maxQuantity,
-                                            modifier = Modifier.size(48.dp),
-                                            colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                                containerColor = Color.Transparent,
-                                                contentColor = detailTheme.primaryTextColor,
-                                                disabledContentColor = detailTheme.secondaryTextColor
-                                            )
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Add,
-                                                contentDescription = CartPresentation.increaseContentDescription(
-                                                    item = item,
-                                                    selectedSize = selectedSize,
-                                                    atLimit = quantity >= maxQuantity,
-                                                    limit = sizeLimit
-                                                )
-                                            )
-                                        }
-                                    }
-                                }
+                                QuantityStepper(
+                                    item, selectedSize, quantity, sizeLimit,
+                                    onChange = { requestedQuantity = it },
+                                    maximum = choice.remaining,
+                                    enabled = choice.line != null && !isAddingToCart,
+                                    color = detailTheme.primaryTextColor
+                                ) { button -> GlassCard(shape = CircleShape, elevation = 2.dp, content = button) }
 
                                 GlassCard(shape = MaterialTheme.shapes.large, backgroundColor = detailTheme.accentColor, elevation = 2.dp) {
                                     Button(
                                         onClick = { animatedAddToCart() },
-                                        modifier = Modifier.height(52.dp),
+                                        modifier = Modifier.heightIn(min = 52.dp),
                                         shape = MaterialTheme.shapes.large,
                                         enabled = choice.line != null && !isAddingToCart,
                                         colors = ButtonDefaults.buttonColors(
@@ -470,8 +421,6 @@ fun ItemDetailOverlay(
                                     }
                                 }
                             }
-
-
                         }
                     }
                 }

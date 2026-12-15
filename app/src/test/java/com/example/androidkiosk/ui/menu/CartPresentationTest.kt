@@ -1,6 +1,7 @@
 package com.example.androidkiosk.ui.menu
 
 import com.touch.ordering.MenuQuantityRules
+import com.touch.ordering.ui.QuantityLabels
 import com.example.androidkiosk.model.CartItem
 import com.example.androidkiosk.model.MenuItem
 import com.example.androidkiosk.model.SizeOption
@@ -62,11 +63,11 @@ class CartPresentationTest {
     fun `quantity control labels include item name and selected size`() {
         assertEquals(
             "Decrease quantity of Coffee (Large)",
-            CartPresentation.decreaseContentDescription(coffee, "Large")
+            QuantityLabels.decreaseContentDescription(coffee, "Large")
         )
         assertEquals(
             "Increase quantity of Coffee (Large)",
-            CartPresentation.increaseContentDescription(
+            QuantityLabels.increaseContentDescription(
                 item = coffee,
                 selectedSize = "Large",
                 atLimit = false,
@@ -75,13 +76,13 @@ class CartPresentationTest {
         )
         assertEquals(
             "Decrease quantity of Coffee",
-            CartPresentation.decreaseContentDescription(coffee, "")
+            QuantityLabels.decreaseContentDescription(coffee, "")
         )
     }
 
     @Test
     fun `increase label explains a stock limit`() {
-        val label = CartPresentation.increaseContentDescription(
+        val label = QuantityLabels.increaseContentDescription(
             item = coffee,
             selectedSize = "Large",
             atLimit = true,
@@ -92,7 +93,7 @@ class CartPresentationTest {
 
     @Test
     fun `increase label explains the per-order limit`() {
-        val label = CartPresentation.increaseContentDescription(
+        val label = QuantityLabels.increaseContentDescription(
             item = coffee,
             selectedSize = "Large",
             atLimit = true,
@@ -103,20 +104,20 @@ class CartPresentationTest {
 
     @Test
     fun `availability text reports tracked stock for the selected size`() {
-        val fromStock = CartPresentation.availabilityText(
+        val fromStock = QuantityLabels.availabilityText(
             MenuQuantityRules.quantityLimit(mapOf("Large" to 4), "Large")
         )
         assertEquals("4 left in stock", fromStock)
 
         // A well-stocked item reports its real stock, not the 99-per-order ceiling: the
         // ceiling is a submission guard, not something a customer needs to reason about.
-        val fromCeiling = CartPresentation.availabilityText(
+        val fromCeiling = QuantityLabels.availabilityText(
             MenuQuantityRules.quantityLimit(mapOf("Large" to 150), "Large")
         )
         assertEquals("150 left in stock", fromCeiling)
         assertEquals(99, MenuQuantityRules.quantityLimit(mapOf("Large" to 150), "Large").maxQuantity)
 
-        val outOfStock = CartPresentation.availabilityText(
+        val outOfStock = QuantityLabels.availabilityText(
             MenuQuantityRules.quantityLimit(mapOf("Large" to 0), "Large")
         )
         assertEquals("Out of stock", outOfStock)
@@ -125,12 +126,12 @@ class CartPresentationTest {
     @Test
     fun `availability text is explicit when inventory is untracked`() {
         assertEquals(
-            CartPresentation.UNKNOWN_AVAILABILITY,
-            CartPresentation.availabilityText(
+            QuantityLabels.UNKNOWN_AVAILABILITY,
+            QuantityLabels.availabilityText(
                 MenuQuantityRules.quantityLimit(null, "Large")
             )
         )
-        assertEquals("Availability checked when ordering", CartPresentation.UNKNOWN_AVAILABILITY)
+        assertEquals("Availability checked when ordering", QuantityLabels.UNKNOWN_AVAILABILITY)
     }
 
     @Test
@@ -152,23 +153,23 @@ class CartPresentationTest {
         // "1 available" was ambiguous next to the price and the stepper.
         assertEquals(
             "1 left in stock",
-            CartPresentation.availabilityText(MenuQuantityRules.quantityLimit(mapOf("Medium" to 1), "Medium"))
+            QuantityLabels.availabilityText(MenuQuantityRules.quantityLimit(mapOf("Medium" to 1), "Medium"))
         )
         assertEquals(
             "7 left in stock",
-            CartPresentation.availabilityText(MenuQuantityRules.quantityLimit(mapOf("Large" to 7), "Large"))
+            QuantityLabels.availabilityText(MenuQuantityRules.quantityLimit(mapOf("Large" to 7), "Large"))
         )
     }
 
     @Test
     fun `availability text covers unknown and sold out`() {
         assertEquals(
-            CartPresentation.UNKNOWN_AVAILABILITY,
-            CartPresentation.availabilityText(MenuQuantityRules.quantityLimit(null, "Medium"))
+            QuantityLabels.UNKNOWN_AVAILABILITY,
+            QuantityLabels.availabilityText(MenuQuantityRules.quantityLimit(null, "Medium"))
         )
         assertEquals(
             "Out of stock",
-            CartPresentation.availabilityText(MenuQuantityRules.quantityLimit(mapOf("Medium" to 0), "Medium"))
+            QuantityLabels.availabilityText(MenuQuantityRules.quantityLimit(mapOf("Medium" to 0), "Medium"))
         )
     }
 }

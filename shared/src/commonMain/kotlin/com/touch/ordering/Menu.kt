@@ -12,13 +12,16 @@ interface MenuProduct : CartProduct {
 
 /** Recompute on inventory updates. The stepper shows one even when adding is disabled. */
 class ProductSelection<T : MenuProduct>(
-    item: T, stockBySize: Map<String, Int>?, requestedSize: String = "", requestedQuantity: Int = 1
+    item: T, stockBySize: Map<String, Int>?, requestedSize: String = "", requestedQuantity: Int = 1,
+    cart: List<CartLine<T>> = emptyList()
 ) {
     val size = MenuQuantityRules.resolveSize(item.sizes.keys, requestedSize)
     val limit = MenuQuantityRules.quantityLimit(stockBySize, size.ifEmpty { MenuQuantityRules.DEFAULT_STOCK_SIZE })
+    val inCart = cart.firstOrNull { it.matches(item, size) }?.quantity ?: 0
+    val remaining = (limit.maxQuantity.coerceAtLeast(0) - inCart).coerceAtLeast(0)
     val price = MenuQuantityRules.effectivePrice(item.price, item.sizes[size]?.priceModifier ?: 0.0)
-    val quantity = requestedQuantity.coerceIn(1, limit.maxQuantity.coerceAtLeast(1))
-    val line = if (item.available && limit.isAvailable && requestedQuantity > 0) {
+    val quantity = requestedQuantity.coerceIn(1, remaining.coerceAtLeast(1))
+    val line = if (item.available && remaining > 0 && requestedQuantity > 0) {
         CartLine(item, price, quantity, size)
     } else null
 }
