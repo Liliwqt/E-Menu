@@ -20,6 +20,8 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -45,6 +47,89 @@ class MenuPreviewTest {
         compose.onNodeWithText("Jasmine tea", substring = true).assertDoesNotExist()
         compose.onNodeWithText("Total: ₱90.00").assertDoesNotExist()
         compose.runOnIdle { menu.update(categories, "{}") }
+        compose.onNodeWithText("View cart").performClick()
+        compose.onNodeWithText("Your cart is empty").assertIsDisplayed()
+    }
+
+    private fun reviewTea(menu: DeviceCatalog) {
+        compose.setContent { DevicePreview(menu) }
+        compose.onNodeWithText("Jasmine tea").performClick()
+        compose.onNodeWithText("Add to cart").performClick()
+        compose.onNodeWithText("View cart · 1 item").performClick()
+        compose.onNode(hasSetTextAction()).performTextReplacement("  Alex  ")
+        compose.onNodeWithText("Review order").performClick()
+    }
+
+    private fun CounterRequest.receipt(total: Int): String {
+        val id = kotlinx.serialization.json.Json.parseToJsonElement(body).jsonObject.getValue("orderId").jsonPrimitive.content
+        return """{"orderId":"$id","orderNumber":"${id.take(8).uppercase()}","paymentStatus":"PAY_AT_COUNTER","total":$total}"""
+    }
+
+    @Test fun counterRejectionPreservesTheCartAndRevocationDiscardsPendingResults() {
+        val menu = DeviceCatalog()
+        val categories = """{"Drinks":{"tea":{"name":"Jasmine tea","price":90}}}"""
+        menu.update(categories, "{}")
+        lateinit var current: CounterRequest
+        menu.enableCounter { current = it }
+        reviewTea(menu)
+        val place = compose.onNodeWithText("Place test order")
+        place.performClick()
+        compose.runOnIdle { current.complete(403, "") }
+        compose.onNodeWithText("Ordering is paused", substring = true).assertIsDisplayed()
+        place.performClick()
+        compose.runOnIdle { current.complete(409, "") }
+        compose.onNodeWithText("Review your cart", substring = true).assertIsDisplayed()
+        compose.runOnIdle { menu.update(categories, """{"Drinks":{"tea":{"sizes":{"Medium":0}}}}""") }
+        place.assertIsNotEnabled()
+        compose.runOnIdle { menu.update(categories, "{}") }
+        place.performClick()
+        compose.runOnIdle {
+            menu.clear()
+            menu.update(categories, "{}")
+            current.complete(200, current.receipt(90))
+        }
+        compose.onNodeWithText("Unpaid · Pay at Counter").assertDoesNotExist()
+        compose.onNodeWithText("View cart").performClick()
+        compose.onNodeWithText("Your cart is empty").assertIsDisplayed()
+    }
+
+    @Test fun uncertainCounterOrderRetriesTheSameBodyAfterStockAndMenuChange() {
+        val menu = DeviceCatalog()
+        val categories = """{"Drinks":{"tea":{"name":"Jasmine tea","price":90}}}"""
+        menu.update(categories, "{}")
+        val attempts = mutableListOf<CounterRequest>()
+        menu.enableCounter { attempts.add(it) }
+        reviewTea(menu)
+        compose.onNodeWithText("Place test order").performClick()
+        compose.onNodeWithText("Edit cart").assertDoesNotExist()
+        val first = attempts.single()
+        compose.runOnIdle {
+            menu.update(categories.replace("90", "95"), """{"Drinks":{"tea":{"sizes":{"Medium":0}}}}""")
+            first.complete(503, "")
+        }
+        compose.onNodeWithText("Retry same order").performClick()
+        val second = attempts.last()
+        org.junit.Assert.assertEquals(first.body, second.body)
+        val receipt = second.receipt(90)
+        compose.runOnIdle { second.complete(200, receipt.replace("PAY_AT_COUNTER", "PAID")) }
+        compose.onNodeWithText("Unpaid · Pay at Counter").assertDoesNotExist()
+        compose.onNodeWithText("Retry same order").performClick()
+        compose.runOnIdle { attempts.last().complete(200, receipt) }
+        compose.onNodeWithText("Unpaid · Pay at Counter").assertIsDisplayed()
+        compose.onNodeWithText("Done").performClick()
+        compose.onNodeWithText("Jasmine tea").assertIsNotEnabled()
+    }
+
+    @Test fun enrolledDeviceShowsOnlyAnUnpaidCounterReceiptAndResetsTheCart() {
+        val menu = DeviceCatalog()
+        menu.update("""{"Drinks":{"tea":{"name":"Jasmine tea","price":90,"sizes":{"Large":15}}}}""", "{}")
+        menu.enableCounter { it.complete(200, it.receipt(105)) }
+        reviewTea(menu)
+        compose.onNodeWithText("Order for Alex").assertIsDisplayed()
+        compose.onNodeWithText("Place test order").performClick()
+        compose.onNodeWithText("Unpaid · Pay at Counter").assertIsDisplayed()
+        compose.onNodeWithText("Total: ₱105.00").assertIsDisplayed()
+        compose.onNodeWithText("Done").performClick()
         compose.onNodeWithText("View cart").performClick()
         compose.onNodeWithText("Your cart is empty").assertIsDisplayed()
     }

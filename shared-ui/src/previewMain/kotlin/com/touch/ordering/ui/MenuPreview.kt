@@ -11,6 +11,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.touch.ordering.*
@@ -54,9 +55,10 @@ internal fun MenuPreview() = PreviewMenu(sampleSections, sampleStock, offline = 
 
 @Composable
 internal fun PreviewMenu(
-    sections: List<MenuSection<Product>>, stock: Map<String, Map<String, Int>>, offline: Boolean
+    sections: List<MenuSection<Product>>, stock: Map<String, Map<String, Int>>, offline: Boolean,
+    counter: CounterCheckout? = null
 ) {
-    var section by remember { mutableStateOf(sections.first()) }
+    var section by remember { mutableStateOf(sections.firstOrNull()) }
     var detail by remember { mutableStateOf<Product?>(null) }
     var page by remember { mutableStateOf(CartPage.MENU) }
     var lines by remember { mutableStateOf(emptyList<CartLine<Product>>()) }
@@ -68,6 +70,31 @@ internal fun PreviewMenu(
             BoxWithConstraints(contentAlignment = Alignment.TopCenter, modifier = Modifier.safeDrawingPadding()) {
                 val columns = catalogColumns(maxWidth.value.toInt(), LocalDensity.current.fontScale)
                 Column(Modifier.widthIn(max = 680.dp).fillMaxSize().padding(24.dp)) {
+                    val pending = counter?.pendingTotal
+                    if (pending != null) {
+                        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                            Text(if (counter.sending) "Sending test order…" else "Order not confirmed",
+                                style = MaterialTheme.typography.headlineMedium)
+                            Text("Total: ${pesos(pending)}", Modifier.padding(vertical = 16.dp))
+                            if (!counter.sending) Text("Retry to check this order without placing another one.")
+                        }
+                        if (!counter.sending) PreviewButton("Retry same order", onClick = counter::retry)
+                        return@Column
+                    }
+                    val receipt = counter?.receipt
+                    if (receipt != null) {
+                        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                            Text("Test order ${receipt.number}", style = MaterialTheme.typography.headlineMedium)
+                            Text("Unpaid · Pay at Counter", Modifier.padding(vertical = 16.dp))
+                            Text("Total: ${pesos(receipt.total)}", style = MaterialTheme.typography.titleLarge)
+                        }
+                        PreviewButton("Done") {
+                            lines = emptyList()
+                            page = CartPage.MENU
+                            counter.done()
+                        }
+                        return@Column
+                    }
                     val product = detail
                     val title = when (page) {
                         CartPage.MENU -> product?.name ?: "Menu"
@@ -78,26 +105,42 @@ internal fun PreviewMenu(
                     LaunchedEffect(page, product, section) { scroll.scrollTo(0) }
                     Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll)) {
                         Text(title, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                        Text(if (offline) "Offline preview · Sample items only" else "Local emulator · Checkout unavailable",
-                            color = colors.onSurfaceVariant)
+                        Text(when {
+                            offline -> "Offline preview · Sample items only"
+                            counter != null -> "Local emulator · Test orders only"
+                            else -> "Local emulator · Checkout unavailable"
+                        }, color = colors.onSurfaceVariant)
                         Spacer(Modifier.height(24.dp))
                         when {
                             page == CartPage.REVIEW -> {
                                 draft.items.forEach { CheckoutLine(it, ::pesos, Modifier.padding(vertical = 8.dp)) }
                                 HorizontalDivider()
                                 OrderTotal(summary)
-                                Text("No order will be sent or payment taken.", Modifier.padding(vertical = 16.dp))
-                                PreviewButton("Finish preview") {
-                                    lines = emptyList()
-                                    page = CartPage.MENU
+                                if (counter != null) {
+                                    Text("Pay at Counter · No payment taken", Modifier.padding(vertical = 16.dp))
+                                    val inStock = lines.all { it.quantity <= it.limit(stock).maxQuantity }
+                                    val message = when {
+                                        !inStock -> "Stock changed. Edit your cart to continue."
+                                        lines.size > 99 -> "Choose up to 99 different items per order."
+                                        else -> counter.rejection
+                                    }
+                                    if (message != null) Text(message, Modifier.padding(bottom = 16.dp), color = colors.error)
+                                    PreviewButton("Place test order", inStock && lines.size <= 99) { counter.submit(draft) }
+                                } else {
+                                    Text("No order will be sent or payment taken.", Modifier.padding(vertical = 16.dp))
+                                    PreviewButton("Finish preview") {
+                                        lines = emptyList()
+                                        page = CartPage.MENU
+                                    }
                                 }
                             }
                             page == CartPage.EDIT -> {
                                 CartReview(lines, summary, stock) { line, quantity ->
                                     lines = Cart.setQuantity(lines, line, quantity, stock)
                                 }
-                                if (offline && lines.isNotEmpty()) {
-                                    CheckoutNameField(name, { name = it }, draft, Modifier.padding(vertical = 16.dp))
+                                if ((offline || counter != null) && lines.isNotEmpty()) {
+                                    CheckoutNameField(name, { name = it }, draft,
+                                        Modifier.padding(vertical = 16.dp).testTag("checkoutName"))
                                     PreviewButton("Review order", draft.canConfirm) { page = CartPage.REVIEW }
                                 }
                             }
@@ -105,13 +148,14 @@ internal fun PreviewMenu(
                                 lines = Cart.add(lines, it, stock)
                                 detail = null
                             }
-                            else -> BrowseMenu(sections, section, stock, columns, { section = it }, { detail = it })
+                            else -> section?.let { BrowseMenu(sections, it, stock, columns, { section = it }, { detail = it }) }
                         }
                     }
                     Spacer(Modifier.height(16.dp))
                     if (page != CartPage.MENU || product != null) {
                         OutlinedButton(
                             onClick = {
+                                counter?.edit()
                                 page = if (page == CartPage.REVIEW) CartPage.EDIT else CartPage.MENU
                                 detail = null
                             },

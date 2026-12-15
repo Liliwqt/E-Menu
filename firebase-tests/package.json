@@ -4,7 +4,8 @@
   "type": "module",
   "scripts": {
     "test": "node --test database.rules.test.js",
-    "test:ios": "firebase emulators:exec --project demo-menu-kiosk --only auth,database 'xcodebuild -project ../iosPreview/DeviceMenu.xcodeproj -scheme DeviceMenu -configuration Debug -destination \"platform=iOS Simulator,id=$IPHONE_SIMULATOR_ID\" -parallel-testing-enabled NO test'",
+    "test:checkout": "firebase emulators:exec --project demo-menu-kiosk --only auth,database 'python3 checkout/run.py'",
+    "test:ios": "firebase emulators:exec --project demo-menu-kiosk --only auth,database 'python3 checkout/run.py xcodebuild -project ../iosPreview/DeviceMenu.xcodeproj -scheme DeviceMenu -configuration Debug -destination \"platform=iOS Simulator,id=$IPHONE_SIMULATOR_ID\" -parallel-testing-enabled NO test'",
     "test:emulator": "firebase emulators:exec --project demo-menu-kiosk --only auth,database 'npm test && node --test enrollment.test.js'"
   },
   "devDependencies": {

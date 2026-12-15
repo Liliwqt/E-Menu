@@ -113,7 +113,13 @@ final class DeviceSession: ObservableObject {
             guard let categories = self.categories, let inventory = self.inventory else { return }
             let catalog = self.menu ?? DeviceCatalog()
             catalog.update(categories: categories, inventory: inventory)
-            if self.menu == nil { self.menu = catalog }
+            if self.menu == nil {
+                if branch == "company-demo/branches/branch-test", let uid = self.uid,
+                   ProcessInfo.processInfo.arguments.contains("-testCounterCheckout") {
+                    catalog.enableCounter(transport: LocalCounter(session: self, catalog: catalog, uid: uid))
+                }
+                self.menu = catalog
+            }
         }, withCancel: { [weak self] _ in
             guard let self, self.generation == current else { return }
             self.stopBranch("Device access denied")

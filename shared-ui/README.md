@@ -23,15 +23,27 @@ The **Security and build checks** workflow runs the desktop suite with Xvfb and 
 - Only Android connects to the deployed services. Android builds do not require the opt-in flag.
 - Desktop and iOS compile `src/previewMain/kotlin`. Neither sample products nor preview navigation are part of the Android source set. The desktop app and `OfflineMenu` never need Firebase. The separate `DeviceMenu` simulator project links the Apple Firebase SDK and has no production configuration.
 
-## Read-only iPhone simulator against Firebase emulators
+## iPhone simulator with local enrollment and optional Pay at Counter
 
 `DeviceMenu` signs in anonymously to the local Auth emulator with a fresh identity on each launch. It listens to its own `kioskEnrollments/{uid}` pointer. Only an active pointer with valid company and branch keys starts `categories` and `inventory` listeners. The database rules independently require an active branch `kiosks/{uid}` record for this anonymous device. The pointer alone does not authorize reads.
 
-The menu waits for both snapshots. Changing registration, losing the connection, signing out or being denied either read clears the local catalog and cart. No sample products appear on an error. There is no name entry, order submission, payment or database writer in this app. Only the XCTest runner seeds and revokes disposable records. **Do not point this test at a real project.**
+The menu waits for both snapshots. Changing registration, losing the connection, signing out or being denied either read clears the local catalog and cart. No sample products appear on an error. The default launch is read-only. Only the `-testCounterCheckout` launch argument and the `company-demo/branch-test` enrollment together enable name entry and disposable orders. The app never writes directly to Firebase. Only the test fixtures set up registration and entitlements. **Do not point this test at a real project.**
 
-Use Node 22, Java 21 and an Apple Silicon Mac with Xcode 16.4 or compatible, XcodeGen and an iPhone simulator. Keep the simulator's local signature for Auth Keychain access. No developer account or distribution certificate is needed. From the repository root:
+The simulator sends a Firebase emulator ID token to `http://127.0.0.1:8765/api/orders` without following redirects. The runner mounts only the pinned backend's order router, with its real identity verifier and transaction service, restricted to counter orders. It does not start the web application, background workers or payment integrations. A matching order ID, number, total and `PAY_AT_COUNTER` status are required for an **unpaid** receipt. An uncertain result keeps the original UUID and request body for retry within the authorized session, even when stock changes. It does not survive app exit or loss of enrollment. The pinned service labels these disposable records `android_kiosk`; resolve source attribution and restart recovery before any real device rollout.
+
+Use Node 22, Java 21 and Python 3.12. For the iPhone tests use an Apple Silicon Mac with Xcode 16.4 or compatible, XcodeGen and an iPhone simulator. Keep the simulator's local signature for Auth Keychain access. No developer account or distribution certificate is needed. From the repository root:
 
 ```sh
+# Use a separate disposable checkout, not a working service or its environment.
+work=$(mktemp -d)
+git clone --filter=blob:none --no-checkout https://github.com/Liliwqt/E-Menu-Web.git "$work/backend"
+git -C "$work/backend" checkout --detach fd764fb3f90bef005c7de6e9aa9e2992c2b243ce
+python3.12 -m venv "$work/venv"
+. "$work/venv/bin/activate"
+python3 -m pip install -r "$work/backend/agent-core/requirements.txt" 'httpx>=0.27,<1'
+export PYTHONPATH="$work/backend/agent-core/src"
+
+# Skip these four commands on Linux.
 ./gradlew -PcomposeTargets=true :shared-ui:linkDebugFrameworkIosSimulatorArm64
 xcodegen generate --spec iosPreview/device.yml
 xcrun simctl list devices available
@@ -39,10 +51,11 @@ export IPHONE_SIMULATOR_ID='<iPhone UDID from the list>'
 cd firebase-tests
 npm ci --ignore-scripts
 npm run test:emulator  # Also runs on Linux; includes real anonymous emulator tokens.
-npm run test:ios       # macOS only; starts fresh emulators and runs DeviceMenuUITests.
+npm run test:checkout  # HTTP checks only, also works on Linux.
+npm run test:ios       # macOS only; includes the HTTP checks and DeviceMenuUITests.
 ```
 
-Both test commands use `demo-menu-kiosk` on `127.0.0.1` (Auth 9099, Database 9000). Leave those ports free. The iPhone test changes stock, adds an item locally and verifies denied reads, reactivation with an empty cart, branch isolation and root revocation. Real devices and checkout remain out of scope: first require server checks for identity, enrollment, branch lifecycle and plan, and resolve the existing Android-specific order source. Never embed service-account or payment secrets in a client.
+Leave loopback ports 9099 (Auth), 9000 (Database) and 8765 (orders) free. Each command starts fresh `demo-menu-kiosk` emulators. The HTTP checks cover invalid and disabled identities, enrollment, scope, lifecycle, plans, price, stock and duplicate retries. The iPhone tests cover read revocation, reactivation with an empty cart, branch isolation, expired plan rejection, ordering the last item and clearing the receipt. No service account, QR flow or real payment is involved.
 
 ## Apple Silicon simulator host
 

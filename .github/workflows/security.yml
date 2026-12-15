@@ -46,8 +46,23 @@ jobs:
           node-version: "22"
           cache: npm
           cache-dependency-path: firebase-tests/package-lock.json
-      - name: Test device enrollment on the iPhone against local Firebase emulators
+      - name: Check out the counter order service for local tests only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Liliwqt/E-Menu-Web
+          ref: fd764fb3f90bef005c7de6e9aa9e2992c2b243ce
+          path: test-backend
+          sparse-checkout: agent-core
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install test backend dependencies
+        run: python3 -m pip install -r test-backend/agent-core/requirements.txt 'httpx>=0.27,<1'
+      - name: Test device enrollment and unpaid orders on the iPhone against local emulators
         working-directory: firebase-tests
+        env:
+          PYTHONPATH: ${{ github.workspace }}/test-backend/agent-core/src
         run: |
           xcodegen generate --spec ../iosPreview/device.yml
           npm ci --ignore-scripts

@@ -9,8 +9,15 @@ import androidx.compose.ui.Modifier
 import com.touch.ordering.MenuSection
 import kotlinx.serialization.json.*
 
-/** One authorized branch. Swift supplies paired RTDB snapshots, never an order transport. */
+/** One authorized emulator branch. Read-only unless the simulator host opts in. */
 class DeviceCatalog {
+    internal var counter by mutableStateOf<CounterCheckout?>(null)
+        private set
+
+    fun enableCounter(transport: CounterTransport) {
+        counter = CounterCheckout(transport::send)
+    }
+
     internal var sections by mutableStateOf(emptyList<MenuSection<Product>>())
         private set
     internal var stock by mutableStateOf(emptyMap<String, Map<String, Int>>())
@@ -42,6 +49,7 @@ class DeviceCatalog {
     }
 
     fun clear() {
+        counter = null
         sections = emptyList()
         stock = emptyMap()
     }
@@ -69,10 +77,12 @@ private fun product(category: String, key: String, row: Map<String, JsonElement>
 
 @Composable
 internal fun DevicePreview(menu: DeviceCatalog) {
-    if (menu.sections.isEmpty()) {
+    if (menu.sections.isEmpty() && menu.counter?.pendingTotal == null && menu.counter?.receipt == null) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("No menu items available") }
     } else {
         // Discard stale products and prices on catalog replacement, but keep the cart on stock updates.
-        key(menu, menu.sections) { PreviewMenu(menu.sections, menu.stock, offline = false) }
+        key(menu, menu.sections, menu.counter) {
+            PreviewMenu(menu.sections, menu.stock, offline = false, counter = menu.counter)
+        }
     }
 }

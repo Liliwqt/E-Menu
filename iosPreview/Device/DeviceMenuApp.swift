@@ -34,7 +34,7 @@ struct DeviceMenuApp: App {
                             Text("Device ID for local registration")
                             Text(uid).font(.body.monospaced()).accessibilityIdentifier("deviceID")
                         }
-                        Text("Local emulator only. Checkout is unavailable.").foregroundStyle(.secondary)
+                        Text("Local emulator only. No real orders or payments.").foregroundStyle(.secondary)
                     }.padding(24)
                 }
             }.task { await session.start() }

@@ -14,6 +14,51 @@ final class DeviceMenuTests: XCTestCase {
     }
 
     @MainActor
+    func testUnpaidCounterOrderRequiresAnActivePlan() async throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments.append("-testCounterCheckout")
+        app.launch()
+        func label(_ text: String) -> XCUIElement {
+            app.descendants(matching: .any)
+                .matching(NSPredicate(format: "label CONTAINS[c] %@", text)).firstMatch
+        }
+        XCTAssertTrue(label("Device registration required").waitForExistence(timeout: 30))
+        let uid = app.staticTexts["deviceID"].label
+        XCTAssertNotNil(uid.range(of: "^[a-zA-Z0-9_-]{10,128}$", options: .regularExpression))
+        let branch = "company-demo/branches/branch-test"
+        let plan = "billingEntitlements/company-demo/branch-test"
+        try await seed([
+            "kioskEnrollments/\(uid)": ["companyId": "company-demo", "branchId": "branch-test", "isActive": true],
+            "\(branch)/kiosks/\(uid)": ["kioskUid": uid, "isActive": true],
+            "\(branch)/categories/Drinks/tea": ["name": "Jasmine tea", "price": 90, "sizes": ["Medium": 0]],
+            "\(branch)/inventory/Drinks/tea/sizes/Medium/stock": 1,
+            plan: ["plan": "basic", "subscriptionStatus": "active", "periodEndAt": 1]
+        ])
+        XCTAssertTrue(label("Jasmine tea").waitForExistence(timeout: 20))
+        label("Jasmine tea").tap()
+        label("Add to cart").tap()
+        label("View cart").tap()
+        let field = app.descendants(matching: .any)["checkoutName"]
+        XCTAssertTrue(field.waitForExistence(timeout: 10), app.debugDescription)
+        field.tap()
+        app.typeText("Alex\n")
+        label("Review order").tap()
+        XCTAssertTrue(label("Order for Alex").waitForExistence(timeout: 10), app.debugDescription)
+        label("Place test order").tap()
+        XCTAssertTrue(label("Ordering is paused").waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertFalse(label("Unpaid").exists)
+        try await seed(["\(plan)/periodEndAt": Int(Date().addingTimeInterval(3600).timeIntervalSince1970 * 1000)])
+        label("Place test order").tap()
+        XCTAssertTrue(label("Unpaid · Pay at Counter").waitForExistence(timeout: 20), app.debugDescription)
+        XCTAssertTrue(label("Total: ₱90.00").exists)
+        label("Done").tap()
+        XCTAssertTrue(label("Sold out").waitForExistence(timeout: 15))
+        label("View cart").tap()
+        XCTAssertTrue(label("Your cart is empty").waitForExistence(timeout: 10))
+    }
+
+    @MainActor
     func testEnrollmentStockAndRevocation() async throws {
         continueAfterFailure = false
         let app = XCUIApplication()
