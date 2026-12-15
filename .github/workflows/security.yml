@@ -58,3 +58,8 @@ jobs:
 
       - name: Scan packaged APK
         run: bash scripts/security_scan.sh
+
+      - name: Test shared Compose UI on a virtual display
+        env:
+          SKIKO_RENDER_API: SOFTWARE
+        run: xvfb-run -a ./gradlew -PcomposeTargets=true :shared-ui:desktopTest --rerun --console=plain
