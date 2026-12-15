@@ -30,14 +30,15 @@ private data class Product(
     override val available: Boolean = true
 ) : MenuProduct
 
-private val latte = Product("Drinks", "latte", "Iced latte", 120.0, mapOf("Medium" to Size(0.0), "Large" to Size(25.0)))
+private val latte = Product("Drinks", "latte", "Iced latte", 120.0,
+    mapOf("Medium" to Size(0.0), "Large" to Size(25.0), "Small" to Size(0.0)))
 private val bun = Product("Bakery", "bun", "Cinnamon bun", 75.0)
 private val sections = menuSections(listOf(latte, bun), listOf(
     MenuSection("Drinks", listOf(latte, Product("Drinks", "tea", "Lemon iced tea", 85.0),
         Product("Drinks", "coffee", "Cold brew", 110.0, available = false))),
     MenuSection("Bakery", listOf(bun, Product("Bakery", "roll", "Cheese roll", 55.0)))
 ))
-private val stock = mapOf("Drinks/latte" to mapOf("Medium" to 8, "Large" to 2))
+private val stock = mapOf("Drinks/latte" to mapOf("Medium" to 8, "Large" to 2, "Small" to 0))
 private val colors = lightColorScheme(
     primary = Color(0xFF5D4037), onPrimary = Color.White,
     surface = Color(0xFFFFFBF7), onSurface = Color(0xFF2C1B14),
@@ -166,33 +167,11 @@ private fun BrowseMenu(section: MenuSection<Product>, select: (MenuSection<Produ
 
 @Composable
 private fun ProductDetails(product: Product, lines: List<CartLine<Product>>, add: (CartLine<Product>) -> Unit) {
-    var size by remember(product) { mutableStateOf("") }
-    var quantity by remember(product, size) { mutableIntStateOf(1) }
-    val choice = ProductSelection(product, stock["${product.categoryName}/${product.id}"], size, quantity, lines)
-    if (product.sizes.isEmpty()) Text(pesos(choice.price), style = MaterialTheme.typography.titleLarge)
-    Column(Modifier.selectableGroup()) {
-        product.sizes.forEach { (name, option) ->
-            val selected = choice.size == name
-            MenuRow(Modifier.selectable(selected, role = Role.RadioButton, onClick = { size = name })
-                .heightIn(min = 56.dp).padding(vertical = 12.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    RadioButton(selected, onClick = null)
-                    Text(name, Modifier.padding(horizontal = 12.dp))
-                }
-                Text(pesos(MenuQuantityRules.effectivePrice(product.price, option.priceModifier)))
-            }
-        }
+    val details = rememberProductDetails(product, stock["${product.categoryName}/${product.id}"], lines)
+    ProductOptions(details, ::pesos)
+    ProductActions(details, add, Modifier.padding(top = 16.dp)) { enabled, onAdd ->
+        PreviewButton("Add to cart", enabled, onAdd)
     }
-    val line = choice.line
-    Text(QuantityLabels.availabilityText(choice), color = colors.onSurfaceVariant)
-    MenuRow(Modifier.padding(vertical = 16.dp)) {
-        QuantityStepper(product, choice.size, choice.quantity, choice.limit, { quantity = it },
-            maximum = choice.remaining, enabled = line != null)
-        if (line != null && line.quantity > 1) {
-            Text("${pesos(line.subtotal)} total", style = MaterialTheme.typography.titleMedium)
-        }
-    }
-    PreviewButton("Add to cart", enabled = line != null) { line?.let(add) }
 }
 
 @Composable

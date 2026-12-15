@@ -12,11 +12,8 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -31,14 +28,11 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalIconButton
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
@@ -47,7 +41,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -70,18 +63,15 @@ import com.example.androidkiosk.model.CartItem
 import com.example.androidkiosk.model.MenuItem
 import com.example.androidkiosk.ui.animation.MotionTokens
 import com.example.androidkiosk.ui.menu.CartPresentation
-import com.touch.ordering.ui.QuantityLabels
-import com.touch.ordering.ui.QuantityStepper
-import com.touch.ordering.ProductSelection
-import com.touch.ordering.MenuQuantityRules
+import com.touch.ordering.ui.ProductActions
+import com.touch.ordering.ui.ProductOptions
+import com.touch.ordering.ui.rememberProductDetails
 import com.example.androidkiosk.ui.theme.LocalBackgroundTheme
 import com.example.androidkiosk.util.ImageUrlValidator
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.util.Locale
 
 /** Item detail overlay with M3 components and enhanced animations. */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ItemDetailOverlay(
     item: MenuItem,
@@ -94,18 +84,8 @@ fun ItemDetailOverlay(
     val storageBucket = stringResource(R.string.google_storage_bucket)
     var isVisible by remember { mutableStateOf(false) }
     var isAddingToCart by remember { mutableStateOf(false) }
-    var requestedQuantity by remember(item.categoryName, item.id, item.sizes, initialSelectedSize) {
-        mutableIntStateOf(1)
-    }
-    var requestedSize by remember(item.categoryName, item.id, item.sizes, initialSelectedSize) {
-        mutableStateOf(initialSelectedSize)
-    }
+    val details = rememberProductDetails(item, stockBySize, cartItems, initialSelectedSize)
     val scope = rememberCoroutineScope()
-    val choice = ProductSelection(item, stockBySize, requestedSize, requestedQuantity, cartItems)
-    val selectedSize = choice.size
-    val quantity = choice.quantity
-    val sizeLimit = choice.limit
-    val effectivePrice = choice.price
     val detailTheme = LocalBackgroundTheme.current
     val configuration = LocalConfiguration.current
     val isPortrait = configuration.orientation == Configuration.ORIENTATION_PORTRAIT
@@ -114,10 +94,6 @@ fun ItemDetailOverlay(
         configuration.screenHeightDp < 600 -> 96.dp
         isPortrait -> 140.dp
         else -> 120.dp
-    }
-
-    LaunchedEffect(quantity, requestedQuantity) {
-        if (requestedQuantity != quantity) requestedQuantity = quantity
     }
 
     LaunchedEffect(Unit) { isVisible = true }
@@ -130,12 +106,12 @@ fun ItemDetailOverlay(
         }
     }
 
-    fun animatedAddToCart() {
+    fun animatedAddToCart(line: CartItem) {
         scope.launch {
             isAddingToCart = true
             isVisible = false
             delay(250)
-            onAddToCart(item, quantity, selectedSize)
+            onAddToCart(line.menuItem, line.quantity, line.selectedSize)
             onDismiss()
         }
     }
@@ -253,121 +229,19 @@ fun ItemDetailOverlay(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Spacer(modifier = Modifier.height(12.dp))
-                            Text(
-                                text = CartPresentation.formatPrice(effectivePrice),
-                                style = MaterialTheme.typography.headlineLarge,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = detailTheme.accentColor
-                            )
-                            // Running line total. The overlay used to show only the unit price
-                            // while a quantity stepper sat in the footer, so setting the quantity
-                            // to 3 still read as a single item. Shown only once the quantity
-                            // differs from one, keeping the common case uncluttered, and styled
-                            // distinctly from the unit price so the two are never read as
-                            // competing totals.
-                            if (quantity > 1) {
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = "${CartPresentation.formatPrice(CartPresentation.lineSubtotal(effectivePrice, quantity))} total",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = detailTheme.secondaryTextColor
+                            ProductOptions(
+                                details, CartPresentation::formatPrice, compact = true,
+                                accent = detailTheme.accentColor,
+                                primary = detailTheme.primaryTextColor,
+                                secondary = detailTheme.secondaryTextColor
+                            ) { selected, content ->
+                                GlassCard(
+                                    shape = MaterialTheme.shapes.medium,
+                                    elevation = if (selected) 0.dp else 2.dp,
+                                    isPressed = selected,
+                                    content = content
                                 )
                             }
-                            Spacer(modifier = Modifier.height(16.dp))
-
-                            // M3 HorizontalDivider
-                            HorizontalDivider(
-                                thickness = 1.dp,
-                                color = detailTheme.outlineVariantColor
-                            )
-
-                            Spacer(modifier = Modifier.height(16.dp))
-                            if (item.sizes.isNotEmpty()) {
-                                Text(
-                                    text = "Choose a size",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = detailTheme.primaryTextColor
-                                )
-                                Spacer(modifier = Modifier.height(8.dp))
-                                FlowRow(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    item.sizes.forEach { (sizeName, option) ->
-                                        val sizeAvailable = MenuQuantityRules
-                                            .quantityLimit(stockBySize, sizeName).isAvailable
-                                        val isSelected = selectedSize == sizeName
-                                        // The chip no longer paints a container, so the raised
-                                        // card itself is what changes: the selected size is
-                                        // pressed IN (shadows flipped, no offset) while an
-                                        // unselected one stays raised. Colour alone would not
-                                        // survive a greyscale or high-contrast reading.
-                                        GlassCard(
-                                            shape = MaterialTheme.shapes.medium,
-                                            elevation = if (isSelected) 0.dp else 2.dp,
-                                            isPressed = isSelected
-                                        ) {
-                                            FilterChip(
-                                                border = null,
-                                                selected = isSelected,
-                                                onClick = {
-                                                    requestedSize = sizeName
-                                                    requestedQuantity = 1
-                                                },
-                                                enabled = sizeAvailable,
-                                                leadingIcon = if (isSelected) {
-                                                    { Icon(Icons.Default.Check, contentDescription = null,
-                                                        modifier = Modifier.size(18.dp)) }
-                                                } else null,
-                                                label = {
-                                                    val label = when {
-                                                        !sizeAvailable -> "$sizeName — Sold out"
-                                                        option.priceModifier == 0.0 -> sizeName
-                                                        else -> "$sizeName +₱${
-                                                            String.format(Locale.getDefault(), "%.2f", option.priceModifier)
-                                                        }"
-                                                    }
-                                                    Text(
-                                                        text = label,
-                                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
-                                                    )
-                                                },
-                                                colors = FilterChipDefaults.filterChipColors(
-                                                    // Transparent so the neumorphic card behind the
-                                                    // chip is what actually shows. FilterChip paints
-                                                    // its own container by default, which put a flat
-                                                    // grey panel inside the raised shadow and
-                                                    // flattened the effect. Selection is carried by
-                                                    // the label colour, weight and the card's own
-                                                    // pressed state instead.
-                                                    containerColor = Color.Transparent,
-                                                    selectedContainerColor = Color.Transparent,
-                                                    disabledContainerColor = Color.Transparent,
-                                                    selectedLabelColor = detailTheme.accentColor,
-                                                    labelColor = detailTheme.primaryTextColor,
-                                                    disabledLabelColor = detailTheme.secondaryTextColor.copy(alpha = 0.6f)
-                                                )
-                                            )
-                                        }
-                                    }
-                                }
-                                Spacer(modifier = Modifier.height(12.dp))
-                            }
-                            val trackedStock = sizeLimit.trackedStock
-                            val availabilityText = QuantityLabels.availabilityText(choice)
-                            val isOutOfStock = trackedStock != null && trackedStock <= 0
-                            Text(
-                                text = availabilityText,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (isOutOfStock) {
-                                    MaterialTheme.colorScheme.error
-                                } else {
-                                    detailTheme.secondaryTextColor
-                                }
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
                         }
 
                         HorizontalDivider(
@@ -376,49 +250,37 @@ fun ItemDetailOverlay(
                         )
 
                         // ── Pinned quantity + Add to Cart footer ──
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(detailTheme.surfaceOverlayColor)
-                                .padding(horizontal = 20.dp, vertical = 12.dp)
-                        ) {
-                            FlowRow(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                                itemVerticalAlignment = Alignment.CenterVertically
-                            ) {
-                                QuantityStepper(
-                                    item, selectedSize, quantity, sizeLimit,
-                                    onChange = { requestedQuantity = it },
-                                    maximum = choice.remaining,
-                                    enabled = choice.line != null && !isAddingToCart,
-                                    color = detailTheme.primaryTextColor
-                                ) { button -> GlassCard(shape = CircleShape, elevation = 2.dp, content = button) }
-
-                                GlassCard(shape = MaterialTheme.shapes.large, backgroundColor = detailTheme.accentColor, elevation = 2.dp) {
-                                    Button(
-                                        onClick = { animatedAddToCart() },
-                                        modifier = Modifier.heightIn(min = 52.dp),
-                                        shape = MaterialTheme.shapes.large,
-                                        enabled = choice.line != null && !isAddingToCart,
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = MaterialTheme.colorScheme.primary,
-                                            contentColor = MaterialTheme.colorScheme.onPrimary
-                                        ),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.ShoppingCart,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text(
-                                            text = "Add to Cart",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = FontWeight.Bold,
-                                        )
-                                    }
+                        ProductActions(
+                            details = details,
+                            onAdd = ::animatedAddToCart,
+                            modifier = Modifier.background(detailTheme.surfaceOverlayColor)
+                                .padding(horizontal = 20.dp, vertical = 12.dp),
+                            busy = isAddingToCart,
+                            color = detailTheme.primaryTextColor,
+                            buttonFrame = { button -> GlassCard(shape = CircleShape, elevation = 2.dp, content = button) }
+                        ) { enabled, add ->
+                            GlassCard(shape = MaterialTheme.shapes.large, backgroundColor = detailTheme.accentColor, elevation = 2.dp) {
+                                Button(
+                                    onClick = add,
+                                    modifier = Modifier.heightIn(min = 52.dp),
+                                    shape = MaterialTheme.shapes.large,
+                                    enabled = enabled,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MaterialTheme.colorScheme.primary,
+                                        contentColor = MaterialTheme.colorScheme.onPrimary
+                                    ),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.ShoppingCart,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "Add to Cart",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                    )
                                 }
                             }
                         }

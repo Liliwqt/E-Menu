@@ -8,6 +8,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -38,6 +40,21 @@ class MenuPreviewTest {
         compose.onNodeWithText("Large").performScrollTo().performClick()
         compose.onNodeWithText("Add to cart").performScrollTo().performClick()
         compose.onNodeWithText("View cart · 1 item").assertIsDisplayed()
+    }
+
+    @Test fun sizeOptionsExposeStockAndKeepQuantityWhenReselectingTheSameSize() {
+        compose.setContent { MenuPreview() }
+        compose.onNodeWithText("Iced latte").performClick()
+        compose.onNodeWithText("Small — Sold out").assertIsNotEnabled()
+        compose.onNodeWithText("Medium").assertIsSelected()
+        compose.onNodeWithText("Large").performClick().assertIsSelected()
+        compose.onNodeWithText("Medium").assertIsNotSelected()
+        compose.onNodeWithContentDescription("Increase quantity of Iced latte (Large)").performClick()
+        compose.onNodeWithText("Large").performClick()
+        compose.onNodeWithText("₱290.00 total").assertIsDisplayed()
+        compose.onNodeWithText("Add to cart").performClick()
+        compose.onNodeWithText("View cart · 2 items").performClick()
+        compose.onNodeWithText("Total: ₱290.00").assertIsDisplayed()
     }
 
     @Test fun productQuantityResetsOnSizeChangeAndCountsOnlyRemainingStock() {
