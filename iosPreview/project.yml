@@ -20,6 +20,19 @@ targets:
         CODE_SIGNING_ALLOWED: 'NO'
         INFOPLIST_FILE: Info.plist
         OTHER_LDFLAGS: '$(inherited) -lsqlite3'
+  OfflineMenuUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: OfflineMenu
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.touch.ordering.offlinepreview.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: OfflineMenu
+        SWIFT_VERSION: '5.0'
+        SUPPORTED_PLATFORMS: iphonesimulator
 schemes:
   OfflineMenu:
     build:
@@ -27,3 +40,6 @@ schemes:
         OfflineMenu: all
     run:
       config: Debug
+    test:
+      targets:
+        - OfflineMenuUITests

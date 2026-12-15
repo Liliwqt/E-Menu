@@ -10,6 +10,37 @@ permissions:
   contents: read
 
 jobs:
+  ios-preview:
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+          problem-matcher: true
+          cache: gradle
+      - name: Link the offline Compose simulator framework
+        run: >-
+          ./gradlew --configure-on-demand -PcomposeTargets=true
+          -Dorg.gradle.jvmargs=-Xmx4g :shared-ui:linkDebugFrameworkIosSimulatorArm64 --console=plain
+      - name: Test product selection on an iPhone simulator
+        working-directory: iosPreview
+        run: |
+          command -v xcodegen || brew install xcodegen
+          xcodegen generate
+          destination=$(xcrun simctl list devices available --json | python3 -c '
+          import json, sys
+          runtimes = json.load(sys.stdin)["devices"]
+          print(next(device["udid"] for runtime in reversed(runtimes) if ".iOS-" in runtime
+                     for device in runtimes[runtime] if device["name"].startswith("iPhone")))')
+          test -n "$destination"
+          xcodebuild -project OfflineMenu.xcodeproj -scheme OfflineMenu -configuration Debug \
+            -destination "platform=iOS Simulator,id=$destination" -parallel-testing-enabled NO test
+
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 30
