@@ -40,8 +40,10 @@ private val sampleSections = menuSections(listOf(latte, bun), listOf(
 private val sampleStock = mapOf("Drinks/latte" to mapOf("Medium" to 8, "Large" to 2, "Small" to 0))
 private val colors = lightColorScheme(
     primary = Color(0xFF5D4037), onPrimary = Color.White,
+    secondaryContainer = Color(0xFFF0E4DA), onSecondaryContainer = Color(0xFF4E342E),
     surface = Color(0xFFFFFBF7), onSurface = Color(0xFF2C1B14),
-    onSurfaceVariant = Color(0xFF5D4037), outlineVariant = Color(0xFFD7CCC8)
+    onSurfaceVariant = Color(0xFF5D4037), outline = Color(0xFF89746B),
+    outlineVariant = Color(0xFFD7CCC8)
 )
 
 private fun pesos(amount: Double): String {
@@ -93,7 +95,7 @@ internal fun PreviewMenu(
                     if (receipt != null) {
                         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                             Text("Test order ${receipt.number}", style = MaterialTheme.typography.headlineMedium)
-                            Text("Unpaid · Pay at Counter", Modifier.padding(vertical = 16.dp))
+                            Text("Unpaid · Pay at Counter", Modifier.padding(vertical = 16.dp).orderConfirmation())
                             Text("Total: ${pesos(receipt.total)}", style = MaterialTheme.typography.titleLarge)
                         }
                         PreviewButton("Done") {
@@ -160,6 +162,8 @@ internal fun PreviewMenu(
                         }
                     }
                     Spacer(Modifier.height(16.dp))
+                    // The detail view replaces the button, so observe the count outside that branch.
+                    val cartTint = cartChangeTint(summary.itemCount)
                     if (page != CartPage.MENU || product != null) {
                         OutlinedButton(
                             onClick = {
@@ -171,8 +175,10 @@ internal fun PreviewMenu(
                             shape = MaterialTheme.shapes.small
                         ) { Text(if (page == CartPage.REVIEW) "Edit cart" else "Back to menu") }
                     } else {
-                        CartSummaryButton(summary, pesos(summary.total), ButtonDefaults.buttonColors(),
-                            onViewCart = { page = CartPage.EDIT }, modifier = Modifier.fillMaxWidth())
+                        val cartColors = if (summary.itemCount == 0) ButtonDefaults.filledTonalButtonColors()
+                            else ButtonDefaults.buttonColors()
+                        CartSummaryButton(summary, pesos(summary.total), cartColors,
+                            onViewCart = { page = CartPage.EDIT }, modifier = Modifier.fillMaxWidth(), updateTint = cartTint)
                     }
                 }
             }
@@ -215,7 +221,9 @@ private fun ProductDetails(
     val details = rememberProductDetails(product, stock["${product.categoryName}/${product.id}"], lines)
     ProductOptions(details, ::pesos)
     ProductActions(details, add, Modifier.padding(top = 16.dp)) { enabled, onAdd ->
-        PreviewButton("Add to cart", enabled, onAdd)
+        val line = details.choice.line
+        val total = line?.takeIf { it.quantity > 1 }?.let { "${pesos(it.subtotal)} total" }
+        PreviewButton("Add to cart", enabled, total, onAdd)
     }
 }
 
@@ -240,9 +248,14 @@ private fun CartReview(
 }
 
 @Composable
-private fun PreviewButton(label: String, enabled: Boolean = true, onClick: () -> Unit) {
+private fun PreviewButton(label: String, enabled: Boolean = true, total: String? = null, onClick: () -> Unit) {
     Button(onClick = onClick, enabled = enabled, shape = MaterialTheme.shapes.small,
-        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text(label) }
+        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally)) {
+            Text(label, fontWeight = FontWeight.SemiBold)
+            if (total != null) Text(total, fontWeight = FontWeight.Bold)
+        }
+    }
 }
 
 @Composable

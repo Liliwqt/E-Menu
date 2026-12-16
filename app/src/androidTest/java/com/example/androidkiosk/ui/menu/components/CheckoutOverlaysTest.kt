@@ -9,8 +9,17 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -130,6 +139,19 @@ class CheckoutOverlaysTest {
     }
 
     @Test
+    fun collapsedCategoriesExposeSelectionAndFullTouchTargets() {
+        composeRule.setContent {
+            MaterialTheme {
+                SideCategoryPanel(listOf("Drinks", "Bakery"), selectedIndex = 0, isExpanded = false,
+                    onToggleExpand = {}, onCategoryClick = {})
+            }
+        }
+        composeRule.onNodeWithContentDescription("Expand").assertHeightIsAtLeast(48.dp)
+        composeRule.onNodeWithContentDescription("Drinks").assertIsSelected().assertHeightIsAtLeast(48.dp)
+        composeRule.onNodeWithContentDescription("Bakery").assertIsNotSelected().assertHeightIsAtLeast(48.dp)
+    }
+
+    @Test
     fun itemDetailSelectsSizeAndDisablesOutOfStockSelection() {
         val item = MenuItem(
             id = "coffee",
@@ -141,14 +163,14 @@ class CheckoutOverlaysTest {
                 "Large" to SizeOption(25.0)
             )
         )
-        var selectedSize: String? = null
+        val events = mutableListOf<String>()
         composeRule.setContent {
             MaterialTheme {
                 ItemDetailOverlay(
                     item = item,
                     stockBySize = mapOf("Medium" to 0, "Large" to 1),
-                    onDismiss = {},
-                    onAddToCart = { _, _, size -> selectedSize = size }
+                    onDismiss = { events += "dismiss" },
+                    onAddToCart = { _, _, size -> events += size }
                 )
             }
         }
@@ -157,8 +179,10 @@ class CheckoutOverlaysTest {
         composeRule.onNodeWithText("Add to Cart").assertIsNotEnabled()
         composeRule.onNodeWithText("Large +₱25.00").performClick()
         composeRule.onNodeWithText("₱125.00").assertExists()
-        composeRule.onNodeWithText("Add to Cart").performClick()
-        composeRule.runOnIdle { assertEquals("Large", selectedSize) }
+        // The action must finish once, without waiting for an animation or another frame.
+        composeRule.mainClock.autoAdvance = false
+        composeRule.onNodeWithText("Add to Cart").performClick().performClick()
+        composeRule.runOnIdle { assertEquals(listOf("Large", "dismiss"), events) }
     }
 
     @Test
@@ -214,6 +238,13 @@ class CheckoutOverlaysTest {
         composeRule.onNodeWithText("Device registration required").assertExists()
     }
 
+    private val polite = SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite)
+
+    @Test fun menuSkeletonAnnouncesLoading() {
+        composeRule.setContent { MaterialTheme { LoadingScreen() } }
+        composeRule.onNodeWithContentDescription("Loading menu").assert(polite)
+    }
+
     // ── Order confirmation ──────────────────────────────────────────────
 
     @Test
@@ -231,7 +262,7 @@ class CheckoutOverlaysTest {
             }
         }
 
-        composeRule.onNodeWithText("Payment confirmed").assertExists()
+        composeRule.onNodeWithText("Payment confirmed").assert(polite)
         composeRule.onNodeWithText("Done / Next customer").assertExists()
 
         // The previous build auto-dismissed success after 1500 ms; wait past that to prove it no longer does.
@@ -257,6 +288,7 @@ class CheckoutOverlaysTest {
             }
         }
 
+        composeRule.onNodeWithText("Order submitted.", substring = true).assert(polite)
         composeRule.onNodeWithText("Done / Next customer").assertExists()
 
         Thread.sleep(2200)
@@ -281,8 +313,13 @@ class CheckoutOverlaysTest {
             }
         }
 
-        composeRule.onNodeWithText("Done / Next customer").performClick()
-        composeRule.waitUntil(timeoutMillis = 3000) { dismissals == 1 }
+        val done = composeRule.onNodeWithText("Done / Next customer")
+        composeRule.mainClock.autoAdvance = false
+        done.performSemanticsAction(SemanticsActions.OnClick)
+        assertEquals(1, dismissals)
+        done.performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.mainClock.autoAdvance = true
+        composeRule.waitForIdle()
         assertEquals(1, dismissals)
     }
 
@@ -301,8 +338,13 @@ class CheckoutOverlaysTest {
             }
         }
 
-        composeRule.onNodeWithText("Done / Next customer").performClick()
-        composeRule.waitUntil(timeoutMillis = 3000) { dismissals == 1 }
+        val done = composeRule.onNodeWithText("Done / Next customer")
+        composeRule.mainClock.autoAdvance = false
+        done.performSemanticsAction(SemanticsActions.OnClick)
+        assertEquals(1, dismissals)
+        done.performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.mainClock.autoAdvance = true
+        composeRule.waitForIdle()
         assertEquals(1, dismissals)
     }
 

@@ -6,6 +6,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import com.touch.ordering.ui.LocalOrderingReducedMotion
 
 /** CompositionLocal for providing the background image URL from Firebase appSettings. */
 val LocalBackgroundImageUrl = staticCompositionLocalOf<String?> { null }
@@ -14,7 +15,7 @@ val LocalBackgroundImageUrl = staticCompositionLocalOf<String?> { null }
 val LocalBackgroundTheme = staticCompositionLocalOf<BackgroundTheme> { BackgroundTheme.SoftLight }
 
 /** CompositionLocal for reduced-motion accessibility preference. */
-val LocalReducedMotion = staticCompositionLocalOf { false }
+val LocalReducedMotion = LocalOrderingReducedMotion
 
 @Composable
 fun AndroidDeviceTheme(

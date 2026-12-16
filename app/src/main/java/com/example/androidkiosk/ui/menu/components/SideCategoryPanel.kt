@@ -1,15 +1,5 @@
 package com.example.androidkiosk.ui.menu.components
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandHorizontally
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -20,10 +10,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuOpen
@@ -46,7 +39,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,14 +48,14 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.androidkiosk.ui.animation.MotionTokens
 import com.example.androidkiosk.ui.theme.LocalBackgroundTheme
+import com.touch.ordering.ui.selectionTint
 
 /** Maps a category name to a recognizable Material icon. */
 fun categoryIcon(name: String): ImageVector {
@@ -87,7 +79,7 @@ fun categoryIcon(name: String): ImageVector {
     }
 }
 
-/** A collapsible side panel showing category icons, */
+/** A collapsible side panel showing category icons. */
 @Composable
 fun SideCategoryPanel(
     categories: List<String>,
@@ -97,31 +89,11 @@ fun SideCategoryPanel(
     onCategoryClick: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    // Spring-based panel width animation for natural feel
-    val panelWidth by animateDpAsState(
-        targetValue = if (isExpanded) 200.dp else 64.dp,
-        animationSpec = spring(
-            dampingRatio = 0.8f,
-            stiffness = 600f
-        ),
-        label = "panelWidth"
-    )
-
-    // Animated toggle icon rotation
-    val toggleRotation by animateFloatAsState(
-        targetValue = if (isExpanded) 180f else 0f,
-        animationSpec = spring(
-            dampingRatio = 0.7f,
-            stiffness = 400f
-        ),
-        label = "toggleRotation"
-    )
-
     val panelTheme = LocalBackgroundTheme.current
 
     GlassCard(
         modifier = modifier
-            .width(panelWidth)
+            .width(if (isExpanded) 200.dp else 64.dp)
             .fillMaxHeight()
             .clipToBounds()
             .padding(start = 6.dp, top = 6.dp, bottom = 6.dp),
@@ -141,6 +113,7 @@ fun SideCategoryPanel(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(min = 48.dp)
                     .clip(MaterialTheme.shapes.medium)
                     .clickable(
                         indication = ripple(
@@ -160,19 +133,9 @@ fun SideCategoryPanel(
                         tint = panelTheme.accentColor,
                         modifier = Modifier
                             .size(24.dp)
-                            .graphicsLayer { rotationY = toggleRotation }
+                            .graphicsLayer { scaleX = if (isExpanded) -1f else 1f }
                     )
-                    AnimatedVisibility(
-                        visible = isExpanded,
-                        enter = expandHorizontally(
-                            animationSpec = tween(MotionTokens.DurationMedium2),
-                            expandFrom = Alignment.Start
-                        ) + fadeIn(tween(MotionTokens.DurationMedium1)),
-                        exit = shrinkHorizontally(
-                            animationSpec = tween(MotionTokens.DurationMedium1),
-                            shrinkTowards = Alignment.Start
-                        ) + fadeOut(tween(MotionTokens.DurationShort2))
-                    ) {
+                    if (isExpanded) {
                         Row {
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
@@ -200,43 +163,25 @@ fun SideCategoryPanel(
             Column(
                 modifier = Modifier
                     .weight(1f)
+                    .selectableGroup()
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 categories.forEachIndexed { index, name ->
                     val isSelected = index == selectedIndex
-
-                    // Animated background color
-                    val bgColor by animateColorAsState(
-                        targetValue = if (isSelected) panelTheme.categorySelectedColor.copy(alpha = 0.18f) else Color.Transparent,
-                        animationSpec = tween(MotionTokens.DurationMedium1),
-                        label = "catBg$index"
-                    )
-                    val iconTint by animateColorAsState(
-                        targetValue = if (isSelected) panelTheme.categorySelectedColor else panelTheme.categoryUnselectedColor,
-                        animationSpec = tween(MotionTokens.DurationMedium1),
-                        label = "catTint$index"
-                    )
-
-                    // Animated selection indicator width (M3 NavigationRail style)
-                    val indicatorWidth by animateDpAsState(
-                        targetValue = if (isSelected) 3.dp else 0.dp,
-                        animationSpec = spring(
-                            dampingRatio = 0.7f,
-                            stiffness = 500f
-                        ),
-                        label = "indicator$index"
-                    )
+                    val iconTint = if (isSelected) panelTheme.categorySelectedColor else panelTheme.categoryUnselectedColor
+                    val indicatorWidth = 3.dp
 
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(MaterialTheme.shapes.medium)
-                            .background(bgColor)
+                            .heightIn(min = 48.dp)
+                            .background(selectionTint(isSelected, panelTheme.categorySelectedColor))
                             // Draw M3-style vertical indicator bar on the left
                             .drawBehind {
-                                if (indicatorWidth.toPx() > 0f) {
+                                if (isSelected) {
                                     drawRoundRect(
                                         color = panelTheme.categorySelectedColor,
                                         topLeft = Offset(0f, size.height * 0.15f),
@@ -251,7 +196,8 @@ fun SideCategoryPanel(
                                     )
                                 }
                             }
-                            .clickable(
+                            .selectable(
+                                selected = isSelected, role = Role.Tab,
                                 indication = ripple(
                                     bounded = true,
                                     color = panelTheme.categorySelectedColor
@@ -269,28 +215,18 @@ fun SideCategoryPanel(
                         ) {
                             Icon(
                                 imageVector = categoryIcon(name),
-                                contentDescription = name,
+                                contentDescription = if (isExpanded) null else name,
                                 tint = iconTint,
                                 modifier = Modifier.size(24.dp)
                             )
-                            AnimatedVisibility(
-                                visible = isExpanded,
-                                enter = expandHorizontally(
-                                    animationSpec = tween(MotionTokens.DurationMedium2),
-                                    expandFrom = Alignment.Start
-                                ) + fadeIn(tween(MotionTokens.DurationMedium1)),
-                                exit = shrinkHorizontally(
-                                    animationSpec = tween(MotionTokens.DurationMedium1),
-                                    shrinkTowards = Alignment.Start
-                                ) + fadeOut(tween(MotionTokens.DurationShort2))
-                            ) {
+                            if (isExpanded) {
                                 Row {
                                     Spacer(modifier = Modifier.width(12.dp))
                                     Text(
                                         text = name,
                                         color = iconTint,
                                         style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                        fontWeight = FontWeight.SemiBold,
                                         maxLines = 1,
                                         softWrap = false,
                                         overflow = TextOverflow.Ellipsis

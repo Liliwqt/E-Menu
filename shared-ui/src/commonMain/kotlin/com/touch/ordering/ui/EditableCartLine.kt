@@ -1,5 +1,6 @@
 package com.touch.ordering.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -10,6 +11,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -32,7 +34,13 @@ fun EditableCartLine(
     thumbnail: @Composable (() -> Unit)? = null,
     buttonFrame: @Composable (@Composable () -> Unit) -> Unit = { it() }
 ) {
-    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val tint = key(line.menuItem.categoryName, line.menuItem.id, line.selectedSize) {
+        cartChangeTint(line.quantity)
+    }
+    Column(
+        modifier.fillMaxWidth().background(accent.copy(alpha = tint), MaterialTheme.shapes.small),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
         Row(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically

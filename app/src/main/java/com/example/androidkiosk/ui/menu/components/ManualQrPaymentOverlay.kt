@@ -25,6 +25,7 @@ import com.example.androidkiosk.model.Order
 import com.example.androidkiosk.model.PaymentStatus
 import com.example.androidkiosk.model.QrImageData
 import com.example.androidkiosk.ui.menu.OrderSubmissionState
+import com.touch.ordering.ui.orderConfirmation
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -66,7 +67,7 @@ fun ManualQrPaymentOverlay(
                     verticalArrangement = Arrangement.spacedBy(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     if (state.isComplete) {
                         Text(if (reported) "Payment reported · awaiting staff verification" else "Unpaid · pay later at the counter",
-                            style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                            style = MaterialTheme.typography.titleMedium, modifier = Modifier.orderConfirmation())
                         Text(if (reported) "Staff must check the actual payment before treating this order as paid. Keep your payment reference and show this order number to staff."
                             else "Your order is recorded. Show this order number to staff and pay at the counter.")
                     } else {

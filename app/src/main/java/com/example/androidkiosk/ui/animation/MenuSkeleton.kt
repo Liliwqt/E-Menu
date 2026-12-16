@@ -1,11 +1,6 @@
 package com.example.androidkiosk.ui.animation
 
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
+import android.content.res.Configuration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,60 +20,20 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.unit.dp
+import com.example.androidkiosk.ui.menu.MenuLayoutPolicy
 import com.example.androidkiosk.ui.theme.LocalBackgroundTheme
-import com.example.androidkiosk.ui.theme.LocalReducedMotion
+import com.touch.ordering.ui.orderingEntrance
 
-/** Modifier extension that applies a shimmer loading effect. */
 @Composable
-fun Modifier.shimmerEffect(): Modifier {
-    val theme = LocalBackgroundTheme.current
-    val reducedMotion = LocalReducedMotion.current
-
-    return if (reducedMotion) {
-        this.background(
-            theme.surfaceContainerHigh,
-            MaterialTheme.shapes.medium
-        )
-    } else {
-        val transition = rememberInfiniteTransition(label = "shimmer")
-        val translateAnim by transition.animateFloat(
-            initialValue = 0f,
-            targetValue = 1000f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(
-                    durationMillis = 1200,
-                    easing = LinearEasing
-                ),
-                repeatMode = RepeatMode.Restart
-            ),
-            label = "shimmerTranslate"
-        )
-
-        val shimmerColors = listOf(
-            theme.surfaceContainerLow,
-            theme.surfaceContainerHigh,
-            theme.surfaceContainerLow
-        )
-
-        val brush = Brush.linearGradient(
-            colors = shimmerColors,
-            start = Offset(translateAnim - 200f, translateAnim - 200f),
-            end = Offset(translateAnim, translateAnim)
-        )
-
-        this.background(brush, MaterialTheme.shapes.medium)
-    }
-}
-
-/** Shimmer placeholder matching [MenuItemCard] dimensions. */
-@Composable
-fun ShimmerMenuItemCard(
+private fun MenuItemPlaceholder(
     modifier: Modifier = Modifier
 ) {
     val theme = LocalBackgroundTheme.current
@@ -87,7 +42,7 @@ fun ShimmerMenuItemCard(
         modifier = modifier
             .aspectRatio(0.75f)
             .clip(MaterialTheme.shapes.medium)
-            .shimmerEffect()
+            .background(theme.surfaceContainerLow)
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             // Image placeholder
@@ -127,9 +82,8 @@ fun ShimmerMenuItemCard(
     }
 }
 
-/** Shimmer placeholder for a category header. */
 @Composable
-fun ShimmerCategoryHeader(
+private fun CategoryPlaceholder(
     modifier: Modifier = Modifier
 ) {
     Box(
@@ -138,24 +92,30 @@ fun ShimmerCategoryHeader(
             .height(56.dp)
             .padding(horizontal = 4.dp)
             .clip(RoundedCornerShape(14.dp))
-            .shimmerEffect()
+            .background(LocalBackgroundTheme.current.surfaceContainerHigh)
     )
 }
 
-/** Full shimmer skeleton layout matching the menu content structure. */
+/** One short entrance for the grid rather than an endless animation in every cell. */
 @Composable
-fun ShimmerMenuSkeleton(
+fun MenuSkeleton(
     modifier: Modifier = Modifier
 ) {
-    Row(modifier = modifier.fillMaxSize()) {
-        // Side panel skeleton
-        Box(
+    val config = LocalConfiguration.current
+    val portrait = config.orientation == Configuration.ORIENTATION_PORTRAIT
+    val columns = if (portrait) MenuLayoutPolicy.portraitColumns(config.screenWidthDp, config.fontScale) else 3
+    Row(modifier = modifier.fillMaxSize().orderingEntrance().clearAndSetSemantics {
+        contentDescription = "Loading menu"
+        liveRegion = LiveRegionMode.Polite
+    }) {
+        // Portrait places categories above the grid rather than beside it.
+        if (!portrait) Box(
             modifier = Modifier
                 .width(64.dp)
                 .fillMaxHeight()
                 .padding(start = 6.dp, top = 6.dp, bottom = 6.dp)
                 .clip(RoundedCornerShape(16.dp))
-                .shimmerEffect()
+                .background(LocalBackgroundTheme.current.surfaceContainerHigh)
         )
 
         // Content area skeleton
@@ -168,7 +128,7 @@ fun ShimmerMenuSkeleton(
             Spacer(modifier = Modifier.height(14.dp))
 
             // Category header skeleton
-            ShimmerCategoryHeader()
+            CategoryPlaceholder()
 
             Spacer(modifier = Modifier.height(8.dp))
 
@@ -185,17 +145,17 @@ fun ShimmerMenuSkeleton(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // Grid skeleton — 3 columns, 2 rows
+            // Reserve two rows at the current menu width and text size.
             LazyVerticalGrid(
-                columns = GridCells.Fixed(3),
+                columns = GridCells.Fixed(columns),
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 userScrollEnabled = false
             ) {
-                items(6) {
-                    ShimmerMenuItemCard(modifier = Modifier.fillMaxWidth())
+                items(2 * columns) {
+                    MenuItemPlaceholder(modifier = Modifier.fillMaxWidth())
                 }
             }
         }

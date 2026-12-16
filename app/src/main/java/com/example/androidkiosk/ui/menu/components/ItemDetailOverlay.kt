@@ -1,17 +1,8 @@
 package com.example.androidkiosk.ui.menu.components
 
 import android.content.res.Configuration
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -39,17 +30,13 @@ import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
@@ -61,17 +48,14 @@ import coil3.compose.AsyncImage
 import com.example.androidkiosk.R
 import com.example.androidkiosk.model.CartItem
 import com.example.androidkiosk.model.MenuItem
-import com.example.androidkiosk.ui.animation.MotionTokens
 import com.example.androidkiosk.ui.menu.CartPresentation
 import com.touch.ordering.ui.ProductActions
 import com.touch.ordering.ui.ProductOptions
 import com.touch.ordering.ui.rememberProductDetails
 import com.example.androidkiosk.ui.theme.LocalBackgroundTheme
 import com.example.androidkiosk.util.ImageUrlValidator
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
-/** Item detail overlay with M3 components and enhanced animations. */
+/** Item details with a pinned quantity and Add to Cart action. */
 @Composable
 fun ItemDetailOverlay(
     item: MenuItem,
@@ -82,10 +66,8 @@ fun ItemDetailOverlay(
     onAddToCart: (MenuItem, Int, String) -> Unit
 ) {
     val storageBucket = stringResource(R.string.google_storage_bucket)
-    var isVisible by remember { mutableStateOf(false) }
-    var isAddingToCart by remember { mutableStateOf(false) }
+    var leaving by remember { mutableStateOf(false) }
     val details = rememberProductDetails(item, stockBySize, cartItems, initialSelectedSize)
-    val scope = rememberCoroutineScope()
     val detailTheme = LocalBackgroundTheme.current
     val configuration = LocalConfiguration.current
     val isPortrait = configuration.orientation == Configuration.ORIENTATION_PORTRAIT
@@ -96,193 +78,121 @@ fun ItemDetailOverlay(
         else -> 120.dp
     }
 
-    LaunchedEffect(Unit) { isVisible = true }
-
-    fun animatedDismiss() {
-        scope.launch {
-            isVisible = false
-            delay(150)
-            onDismiss()
-        }
+    fun close(line: CartItem? = null) {
+        if (leaving) return
+        leaving = true
+        if (line != null) onAddToCart(line.menuItem, line.quantity, line.selectedSize)
+        onDismiss()
     }
 
-    fun animatedAddToCart(line: CartItem) {
-        scope.launch {
-            isAddingToCart = true
-            isVisible = false
-            delay(250)
-            onAddToCart(line.menuItem, line.quantity, line.selectedSize)
-            onDismiss()
-        }
-    }
-
-    Box(
-        modifier = Modifier.fillMaxSize(),
-        contentAlignment = Alignment.Center
-    ) {
-        // Scrim
-        AnimatedVisibility(
-            visible = isVisible,
-            enter = fadeIn(tween(MotionTokens.DurationMedium1, easing = MotionTokens.EasingStandard)),
-            exit = fadeOut(tween(if (isAddingToCart) MotionTokens.DurationMedium1 else MotionTokens.DurationShort2))
+    OrderingOverlay(onDismiss = { close() }) {
+        GlassCard(
+            modifier = Modifier
+                .fillMaxWidth(if (isPortrait) 0.92f else 0.6f)
+                .widthIn(max = 560.dp)
+                .fillMaxHeight(if (isPortrait) 0.72f else 0.92f)
+                .clickable(enabled = false) { },
+            shape = MaterialTheme.shapes.extraLarge,
+            elevation = 0.dp,
+            showFocusOutline = false
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.5f))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = { animatedDismiss() }
-                    )
-            )
-        }
-
-        // Content card with container transform-style animation
-        AnimatedVisibility(
-            visible = isVisible,
-            enter = fadeIn(
-                tween(MotionTokens.DurationMedium1, easing = MotionTokens.EasingEmphasizedDecelerate)
-            ) + scaleIn(
-                initialScale = 0.85f,
-                animationSpec = tween(MotionTokens.DurationMedium2, easing = MotionTokens.EasingEmphasizedDecelerate)
-            ) + slideInVertically(
-                initialOffsetY = { it / 12 },
-                animationSpec = tween(MotionTokens.DurationMedium2, easing = MotionTokens.EasingEmphasizedDecelerate)
-            ),
-            exit = if (isAddingToCart) {
-                fadeOut(tween(MotionTokens.DurationMedium1)) + scaleOut(
-                    targetScale = 0.1f,
-                    transformOrigin = TransformOrigin(1f, 1f),
-                    animationSpec = tween(MotionTokens.DurationMedium1, easing = MotionTokens.EasingEmphasizedAccelerate)
-                )
-            } else {
-                fadeOut(tween(MotionTokens.DurationShort2)) + scaleOut(
-                    targetScale = 0.85f,
-                    animationSpec = tween(MotionTokens.DurationShort2, easing = MotionTokens.EasingEmphasizedAccelerate)
-                ) + slideOutVertically(
-                    targetOffsetY = { it / 12 },
-                    animationSpec = tween(MotionTokens.DurationShort2, easing = MotionTokens.EasingEmphasizedAccelerate)
-                )
-            }
-        ) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                GlassCard(
+            Column(modifier = Modifier.fillMaxSize()) {
+                // ── Image section (shrinks on constrained screens) ──
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth(if (isPortrait) 0.92f else 0.6f)
-                        .widthIn(max = 560.dp)
-                        .fillMaxHeight(if (isPortrait) 0.72f else 0.92f)
-                        .clickable(enabled = false) { },
-                    shape = MaterialTheme.shapes.extraLarge,
-                    elevation = 0.dp,
-                    showFocusOutline = false
+                        .fillMaxWidth()
+                        .height(imageHeight)
                 ) {
-                    Column(modifier = Modifier.fillMaxSize()) {
-                        // ── Image section (shrinks on constrained screens) ──
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(imageHeight)
-                        ) {
-                            AsyncImage(
-                                model = ImageUrlValidator.sanitize(
-                                    item.imageUrl.ifEmpty { null },
-                                    storageBucket
-                                ) ?: R.drawable.menu_item_placeholder,
-                                contentDescription = item.name,
-                                modifier = Modifier.fillMaxSize(),
-                                contentScale = ContentScale.Crop,
-                                error = painterResource(R.drawable.menu_item_placeholder)
-                            )
+                    AsyncImage(
+                        model = ImageUrlValidator.sanitize(
+                            item.imageUrl.ifEmpty { null },
+                            storageBucket
+                        ) ?: R.drawable.menu_item_placeholder,
+                        contentDescription = item.name,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop,
+                        error = painterResource(R.drawable.menu_item_placeholder)
+                    )
 
-                            // Close button — M3 FilledTonalIconButton
-                            FilledTonalIconButton(
-                                onClick = { animatedDismiss() },
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(8.dp),
-                                colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                    containerColor = Color.Black.copy(alpha = 0.5f),
-                                    contentColor = Color.White
-                                )
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Close,
-                                    contentDescription = "Close"
-                                )
-                            }
-                        }
-
-                        // ── Scrollable details ──
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth()
-                                .verticalScroll(rememberScrollState())
-                                .padding(horizontal = 20.dp, vertical = 16.dp)
-                        ) {
-                            Text(
-                                text = item.name,
-                                style = MaterialTheme.typography.headlineMedium,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 3,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Spacer(modifier = Modifier.height(12.dp))
-                            ProductOptions(
-                                details, CartPresentation::formatPrice, compact = true,
-                                accent = detailTheme.accentColor,
-                                primary = detailTheme.primaryTextColor,
-                                secondary = detailTheme.secondaryTextColor
-                            ) { selected, content ->
-                                GlassCard(
-                                    shape = MaterialTheme.shapes.medium,
-                                    elevation = if (selected) 0.dp else 2.dp,
-                                    isPressed = selected,
-                                    content = content
-                                )
-                            }
-                        }
-
-                        HorizontalDivider(
-                            thickness = 1.dp,
-                            color = detailTheme.outlineVariantColor
+                    // Close button — M3 FilledTonalIconButton
+                    FilledTonalIconButton(
+                        onClick = { close() },
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(8.dp),
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = Color.Black.copy(alpha = 0.5f),
+                            contentColor = Color.White
                         )
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Close"
+                        )
+                    }
+                }
 
-                        // ── Pinned quantity + Add to Cart footer ──
-                        ProductActions(
-                            details = details,
-                            onAdd = ::animatedAddToCart,
-                            modifier = Modifier.background(detailTheme.surfaceOverlayColor)
-                                .padding(horizontal = 20.dp, vertical = 12.dp),
-                            busy = isAddingToCart,
-                            color = detailTheme.primaryTextColor,
-                            buttonFrame = { button -> GlassCard(shape = CircleShape, elevation = 2.dp, content = button) }
-                        ) { enabled, add ->
-                            GlassCard(shape = MaterialTheme.shapes.large, backgroundColor = detailTheme.accentColor, elevation = 2.dp) {
-                                Button(
-                                    onClick = add,
-                                    modifier = Modifier.heightIn(min = 52.dp),
-                                    shape = MaterialTheme.shapes.large,
-                                    enabled = enabled,
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = MaterialTheme.colorScheme.primary,
-                                        contentColor = MaterialTheme.colorScheme.onPrimary
-                                    ),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.ShoppingCart,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = "Add to Cart",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.Bold,
-                                    )
-                                }
-                            }
+                // ── Scrollable details ──
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp, vertical = 16.dp)
+                ) {
+                    Text(
+                        text = item.name,
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    ProductOptions(
+                        details, CartPresentation::formatPrice, compact = true,
+                        accent = detailTheme.accentColor,
+                        primary = detailTheme.primaryTextColor,
+                        secondary = detailTheme.secondaryTextColor
+                    )
+                }
+
+                HorizontalDivider(
+                    thickness = 1.dp,
+                    color = detailTheme.outlineVariantColor
+                )
+
+                // ── Pinned quantity + Add to Cart footer ──
+                ProductActions(
+                    details = details,
+                    onAdd = { close(it) },
+                    modifier = Modifier.background(detailTheme.surfaceOverlayColor)
+                        .padding(horizontal = 20.dp, vertical = 12.dp),
+                    busy = leaving,
+                    color = detailTheme.primaryTextColor,
+                    buttonFrame = { button -> GlassCard(shape = CircleShape, elevation = 2.dp, content = button) }
+                ) { enabled, add ->
+                    GlassCard(shape = MaterialTheme.shapes.large, backgroundColor = detailTheme.accentColor, elevation = 2.dp) {
+                        Button(
+                            onClick = add,
+                            modifier = Modifier.heightIn(min = 52.dp),
+                            shape = MaterialTheme.shapes.large,
+                            enabled = enabled,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
+                            ),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ShoppingCart,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Add to Cart",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                            )
                         }
                     }
                 }

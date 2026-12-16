@@ -18,7 +18,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.androidkiosk.ui.animation.FadeInAnimatedItem
-import com.example.androidkiosk.ui.animation.ShimmerMenuSkeleton
+import com.example.androidkiosk.ui.animation.MenuSkeleton
 import com.example.androidkiosk.ui.theme.LocalBackgroundTheme
 
 @Composable
@@ -61,10 +61,10 @@ fun DeviceRegistrationScreen(
     }
 }
 
-/** Loading screen with shimmer skeleton effect. */
+/** Loading screen for the menu. */
 @Composable
 fun LoadingScreen() {
-    ShimmerMenuSkeleton(modifier = Modifier.fillMaxSize())
+    MenuSkeleton(modifier = Modifier.fillMaxSize())
 }
 
 /** Error screen with retry button. */

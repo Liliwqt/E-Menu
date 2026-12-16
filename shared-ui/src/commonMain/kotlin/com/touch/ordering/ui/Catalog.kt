@@ -1,5 +1,6 @@
 package com.touch.ordering.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
@@ -52,6 +53,7 @@ fun CatalogTabs(
             val tint = if (selected) accent else inactive
             Column(
                 Modifier.width(IntrinsicSize.Max).widthIn(min = 48.dp)
+                    .background(selectionTint(selected, accent))
                     .selectable(selected, role = Role.Tab, onClick = { onSelect(index) }),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
@@ -62,7 +64,7 @@ fun CatalogTabs(
                 ) {
                     icon?.invoke(label, tint)
                     Text(label, style = MaterialTheme.typography.labelLarge, color = tint,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium)
+                        fontWeight = FontWeight.SemiBold)
                 }
                 HorizontalDivider(thickness = 2.dp, color = if (selected) accent else Color.Transparent)
             }

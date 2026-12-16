@@ -13,18 +13,12 @@ import com.touch.ordering.ui.CartSummaryButton
 import com.touch.ordering.ui.CheckoutLine
 import com.touch.ordering.ui.CheckoutNameField
 import com.touch.ordering.ui.rememberCheckoutName
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -79,7 +73,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
@@ -99,6 +92,7 @@ import com.example.androidkiosk.admin.DeviceRegistrationStatus
 import com.example.androidkiosk.admin.UnlockMethod
 import com.example.androidkiosk.ui.theme.LocalBackgroundImageUrl
 import com.example.androidkiosk.ui.theme.LocalBackgroundTheme
+import com.example.androidkiosk.ui.theme.LocalReducedMotion
 import com.example.androidkiosk.util.ImageUrlValidator
 import com.example.androidkiosk.model.CartItem
 import com.example.androidkiosk.model.CategoryWithItems
@@ -117,12 +111,12 @@ import com.example.androidkiosk.ui.menu.components.LoadingScreen
 import com.example.androidkiosk.ui.menu.components.DeviceRegistrationScreen
 import com.example.androidkiosk.ui.menu.components.MenuItemCard
 import com.example.androidkiosk.ui.menu.components.MenuModeSelectionScreen
+import com.example.androidkiosk.ui.menu.components.OrderingOverlay
 import com.example.androidkiosk.ui.menu.components.PaymentMethodOverlay
 import com.example.androidkiosk.ui.menu.components.QRPaymentOverlay
 import com.example.androidkiosk.ui.menu.components.SideCategoryPanel
 import com.example.androidkiosk.ui.menu.components.categoryIcon
 import androidx.compose.material3.VerticalDivider
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** Enum to track UI mode: current vertical design, horizontal slide, or portrait design */
@@ -224,7 +218,7 @@ fun MenuScreen(
 
     val blurAmount by animateFloatAsState(
         targetValue = if (navState.hasOverlay || showPinDialog || showExitConfirmation) 10f else 0f,
-        animationSpec = tween(150),
+        animationSpec = tween(if (LocalReducedMotion.current) 0 else 150),
         label = "blur"
     )
 
@@ -873,6 +867,7 @@ private fun MenuContent(
     if (allCategories.isEmpty()) return
 
     val scope = rememberCoroutineScope()
+    val reducedMotion = LocalReducedMotion.current
     val pagerState = rememberPagerState(initialPage = 0) { allCategories.size }
     var isPanelExpanded by remember { mutableStateOf(false) }
 
@@ -890,7 +885,9 @@ private fun MenuContent(
             onToggleExpand = { isPanelExpanded = !isPanelExpanded },
             onCategoryClick = { index ->
                 isPanelExpanded = false
-                scope.launch { pagerState.animateScrollToPage(index) }
+                scope.launch {
+                    if (reducedMotion) pagerState.scrollToPage(index) else pagerState.animateScrollToPage(index)
+                }
             }
         )
 
@@ -939,166 +936,116 @@ private fun CartOverlay(
 ) {
     val cartItems by viewModel.cartItems.collectAsState()
     val inventoryStock by viewModel.inventoryStock.collectAsState()
-    var isVisible by remember { mutableStateOf(false) }
-    var isCheckoutTransition by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
+    var leaving by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) { isVisible = true }
-
-    fun animatedDismiss() {
-        scope.launch {
-            isVisible = false
-            delay(250) // Matches max exit tween (250ms)
-            onDismiss()
-        }
+    fun leave(action: () -> Unit) {
+        if (leaving) return
+        leaving = true
+        action()
     }
 
-    fun proceedToCheckout() {
-        scope.launch {
-            isCheckoutTransition = true
-            isVisible = false
-            onProceedToCheckout()
-        }
-    }
-
-    Box(
-        modifier = Modifier.fillMaxSize(),
-        contentAlignment = Alignment.Center
-    ) {
-        AnimatedVisibility(
-            visible = isVisible,
-            enter = fadeIn(animationSpec = tween(200)),
-            exit = fadeOut(animationSpec = tween(if (isCheckoutTransition) 0 else 200))
+    OrderingOverlay(onDismiss = { leave(onDismiss) }) {
+        val cartConfig = LocalConfiguration.current
+        val isCartPortrait = cartConfig.orientation == Configuration.ORIENTATION_PORTRAIT
+        GlassCard(
+            modifier = Modifier
+                .fillMaxWidth(if (isCartPortrait) 0.92f else 0.5f)
+                .fillMaxHeight(
+                    if (!isCartPortrait) 0.9f
+                    else if (cartItems.size <= 2 && cartConfig.fontScale < 1.5f) 0.58f
+                    else 0.85f
+                )
+                .clickable(enabled = false) { },
+            shape = MaterialTheme.shapes.extraLarge,
+            // No exterior drop shadow on the cart panel: it sat on a dark scrim, where a
+            // shadow around the outside edge read as a glow rather than elevation. The
+            // dimmed menu behind still provides the depth cue. Matches ItemDetailOverlay.
+            elevation = 0.dp,
+            showFocusOutline = false
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.5f))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = { animatedDismiss() }
-                    )
-            )
-        }
-
-        AnimatedVisibility(
-            visible = isVisible,
-            enter = fadeIn(tween(200)) + scaleIn(
-                initialScale = 0.1f,
-                transformOrigin = TransformOrigin(1f, 1f),
-                animationSpec = tween(250)
-            ),
-            exit = fadeOut(tween(if (isCheckoutTransition) 0 else 250)) + scaleOut(
-                targetScale = 0.1f,
-                transformOrigin = TransformOrigin(1f, 1f),
-                animationSpec = tween(if (isCheckoutTransition) 0 else 250)
-            )
-        ) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                val cartConfig = LocalConfiguration.current
-                val isCartPortrait = cartConfig.orientation == Configuration.ORIENTATION_PORTRAIT
-                GlassCard(
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
                     modifier = Modifier
-                        .fillMaxWidth(if (isCartPortrait) 0.92f else 0.5f)
-                        .fillMaxHeight(
-                            if (!isCartPortrait) 0.9f
-                            else if (cartItems.size <= 2 && cartConfig.fontScale < 1.5f) 0.58f
-                            else 0.85f
-                        )
-                        .clickable(enabled = false) { },
-                    shape = MaterialTheme.shapes.extraLarge,
-                    // No exterior drop shadow on the cart panel: it sat on a dark scrim, where a
-                    // shadow around the outside edge read as a glow rather than elevation. The
-                    // dimmed menu behind still provides the depth cue. Matches ItemDetailOverlay.
-                    elevation = 0.dp,
-                    showFocusOutline = false
+                        .fillMaxWidth()
+                        .padding(20.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.fillMaxSize()) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(20.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "Your Cart",
-                                style = MaterialTheme.typography.headlineMedium,
-                                fontWeight = FontWeight.ExtraBold
+                    Text(
+                        text = "Your Cart",
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                    IconButton(onClick = { leave(onDismiss) }) {
+                        Icon(Icons.Default.Close, contentDescription = "Close")
+                    }
+                }
+                val overlayTheme = LocalBackgroundTheme.current
+                HorizontalDivider(
+                    thickness = 1.dp,
+                    color = overlayTheme.outlineVariantColor
+                )
+                if (cartItems.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("Your cart is empty", color = overlayTheme.secondaryTextColor)
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 20.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        items(cartItems) { item ->
+                            CartListItem(
+                                cartItem = item,
+                                quantityLimit = item.limit(inventoryStock),
+                                onQuantityChange = { viewModel.updateQuantity(item, it) }
                             )
-                            IconButton(onClick = { animatedDismiss() }) {
-                                Icon(Icons.Default.Close, contentDescription = "Close")
-                            }
                         }
-                        val overlayTheme = LocalBackgroundTheme.current
-                        HorizontalDivider(
-                            thickness = 1.dp,
-                            color = overlayTheme.outlineVariantColor
+                    }
+                }
+                val total = CartPresentation.cartTotal(cartItems)
+
+                HorizontalDivider(
+                    thickness = 1.dp,
+                    color = overlayTheme.outlineVariantColor
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(overlayTheme.surfaceOverlayColor)
+                        .padding(20.dp)
+                ) {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Total Amount", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            CartPresentation.formatPrice(total),
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = overlayTheme.accentColor
                         )
-                        if (cartItems.isEmpty()) {
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxWidth(),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text("Your cart is empty", color = overlayTheme.secondaryTextColor)
-                            }
-                        } else {
-                            LazyColumn(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(horizontal = 20.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                items(cartItems) { item ->
-                                    CartListItem(
-                                        cartItem = item,
-                                        quantityLimit = item.limit(inventoryStock),
-                                        onQuantityChange = { viewModel.updateQuantity(item, it) }
-                                    )
-                                }
-                            }
-                        }
-                        val total = CartPresentation.cartTotal(cartItems)
+                    }
 
-                        HorizontalDivider(
-                            thickness = 1.dp,
-                            color = overlayTheme.outlineVariantColor
-                        )
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(overlayTheme.surfaceOverlayColor)
-                                .padding(20.dp)
-                        ) {
-                            FlowRow(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text("Total Amount", style = MaterialTheme.typography.titleMedium)
-                                Text(
-                                    CartPresentation.formatPrice(total),
-                                    style = MaterialTheme.typography.headlineSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = overlayTheme.accentColor
-                                )
-                            }
+                    Spacer(modifier = Modifier.height(16.dp))
 
-                            Spacer(modifier = Modifier.height(16.dp))
-
-                            Button(
-                                onClick = { proceedToCheckout() },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 56.dp),
-                                 shape = MaterialTheme.shapes.large,
-                                enabled = cartItems.isNotEmpty()
-                            ) {
-                                Text("PROCEED TO CHECKOUT", fontWeight = FontWeight.Bold)
-                            }
-                        }
+                    Button(
+                        onClick = { leave(onProceedToCheckout) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 56.dp),
+                        shape = MaterialTheme.shapes.large,
+                        enabled = cartItems.isNotEmpty()
+                    ) {
+                        Text("PROCEED TO CHECKOUT", fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -1158,27 +1105,11 @@ private fun CheckoutOverlay(
     val cartItems by viewModel.cartItems.collectAsState()
     val draft = remember(cartItems, customerName) { CheckoutDraft(cartItems, customerName) }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onDismiss
-            ),
-        contentAlignment = Alignment.Center
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.5f))
-        )
-
+    OrderingOverlay(onDismiss = onDismiss) {
         val checkoutConfig = LocalConfiguration.current
         val isCheckoutPortrait = checkoutConfig.orientation == Configuration.ORIENTATION_PORTRAIT
         GlassCard(
             modifier = Modifier
-                .align(Alignment.Center)
                 .fillMaxWidth(if (isCheckoutPortrait) 0.92f else 0.5f)
                 .fillMaxHeight(
                     if (!isCheckoutPortrait) 0.9f

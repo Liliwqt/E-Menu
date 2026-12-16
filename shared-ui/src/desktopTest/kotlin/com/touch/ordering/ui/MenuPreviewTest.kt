@@ -4,18 +4,28 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.unit.Density
@@ -51,8 +61,10 @@ class MenuPreviewTest {
         compose.onNodeWithText("Your cart is empty").assertIsDisplayed()
     }
 
-    private fun reviewTea(menu: DeviceCatalog) {
-        compose.setContent { DevicePreview(menu) }
+    private fun reviewTea(menu: DeviceCatalog, reduced: Boolean = false) {
+        compose.setContent {
+            CompositionLocalProvider(LocalOrderingReducedMotion provides reduced) { DevicePreview(menu) }
+        }
         compose.onNodeWithText("Jasmine tea").performClick()
         compose.onNodeWithText("Add to cart").performClick()
         compose.onNodeWithText("View cart · 1 item").performClick()
@@ -204,18 +216,66 @@ class MenuPreviewTest {
         compose.onNodeWithText("Jasmine tea").assertIsNotEnabled()
     }
 
-    @Test fun enrolledDeviceShowsOnlyAnUnpaidCounterReceiptAndResetsTheCart() {
+    @Test fun enrolledDeviceShowsOnlyAnUnpaidCounterReceiptAndResetsTheCart() = checkReceipt(reduced = false)
+    @Test fun reducedMotionShowsTheFinalReceiptImmediately() = checkReceipt(reduced = true)
+
+    private fun checkReceipt(reduced: Boolean) {
         val menu = DeviceCatalog()
         menu.update("""{"Drinks":{"tea":{"name":"Jasmine tea","price":90,"sizes":{"Large":15}}}}""", "{}")
         menu.enableCounter { it.complete(200, it.receipt(105)) }
-        reviewTea(menu)
+        reviewTea(menu, reduced)
         compose.onNodeWithText("Order for Alex").assertIsDisplayed()
-        compose.onNodeWithText("Place test order").performClick()
-        compose.onNodeWithText("Unpaid · Pay at Counter").assertIsDisplayed()
+        compose.mainClock.autoAdvance = false
+        compose.onNodeWithText("Place test order").performSemanticsAction(SemanticsActions.OnClick)
+        compose.mainClock.advanceTimeBy(48)
+        val status = compose.onNodeWithText("Unpaid · Pay at Counter").assertIsDisplayed()
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
         compose.onNodeWithText("Total: ₱105.00").assertIsDisplayed()
+        compose.onNodeWithText("Done").assertIsEnabled()
+        fun textPixels() = status.captureToImage().toPixelMap().let { image ->
+            (0 until image.height).minOf { y -> (0 until image.width).minOf { x -> image[x, y].red } }
+        }
+        val early = textPixels()
+        compose.mainClock.advanceTimeBy(240)
+        assertTrue("Unexpected receipt fade", (early == textPixels()) == reduced)
+        compose.mainClock.autoAdvance = true
         compose.onNodeWithText("Done").performClick()
         compose.onNodeWithText("View cart").performClick()
         compose.onNodeWithText("Your cart is empty").assertIsDisplayed()
+    }
+
+    @Test fun emptyCartIsAvailableButLessEmphasizedThanAReadyCart() {
+        compose.setContent { MenuPreview() }
+        fun fill(label: String) = compose.onNodeWithText(label).captureToImage().toPixelMap().let {
+            it[it.width / 2, 5]
+        }
+        val empty = fill("View cart")
+        compose.onNodeWithText("Cinnamon bun").performSemanticsAction(SemanticsActions.OnClick)
+        compose.onNodeWithText("Add to cart").performSemanticsAction(SemanticsActions.OnClick)
+        val ready = fill("View cart · 1 item")
+        assertTrue("Empty cart should be lighter than the primary action", empty.luminance() > ready.luminance())
+    }
+
+    @Test fun cartFeedbackIncludesTheCurrentCountAndAmountInOnePoliteAction() {
+        compose.setContent { MenuPreview() }
+        compose.onNodeWithText("Iced latte").performClick()
+        compose.onNodeWithText("Large").performClick()
+        compose.onNodeWithText("Add to cart").performClick()
+        val polite = SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite)
+        compose.onNodeWithText("View cart · 1 item").assert(polite).assert(hasText("₱145.00"))
+        compose.onNodeWithText("Cinnamon bun").performClick()
+        compose.onNodeWithText("Add to cart").performClick()
+        compose.onNodeWithText("View cart · 2 items").assert(polite).assert(hasText("₱220.00")).performClick()
+        compose.onNodeWithText("Total: ₱220.00").assertIsDisplayed()
+    }
+
+    @Test fun changingCategoriesKeepsVisibleTapTargetsStill() {
+        compose.setContent { Box(Modifier.width(390.dp)) { MenuPreview() } }
+        val tabs = listOf("Best Sellers", "Drinks", "Bakery").map { compose.onNodeWithText(it) }
+        val initial = tabs.map { it.getUnclippedBoundsInRoot() }
+        tabs[1].performClick().assertIsSelected()
+        val selected = tabs.map { it.getUnclippedBoundsInRoot() }
+        assertTrue("Tab bounds moved: $initial → $selected", initial == selected)
     }
 
     @Test fun phoneCatalogShowsTwoCardsPerRowAndPreservesCategoryAfterOpeningAnItem() {
@@ -254,6 +314,51 @@ class MenuPreviewTest {
         compose.onNodeWithText("View cart · 1 item").assertIsDisplayed()
     }
 
+    @Test fun addingItemsBrieflyTintsTheCartWithoutDelayingTotals() = checkCartFeedback(reduced = false)
+
+    @Test fun reducedMotionShowsTheFinalCartOnTheFirstFrame() = checkCartFeedback(reduced = true)
+
+    private fun checkCartFeedback(reduced: Boolean) {
+        compose.setContent {
+            CompositionLocalProvider(LocalOrderingReducedMotion provides reduced) { MenuPreview() }
+        }
+        for (count in 1..2) {
+            compose.onNodeWithText("Iced latte").performClick()
+            compose.onNodeWithText("Add to cart").assertIsEnabled()
+            compose.mainClock.autoAdvance = false
+            compose.onNodeWithText("Add to cart").performSemanticsAction(SemanticsActions.OnClick)
+            compose.mainClock.advanceTimeBy(48)
+            val button = compose.onNodeWithText("View cart · $count " + if (count == 1) "item" else "items")
+            button.assertIsEnabled().assert(hasText("₱${120 * count}.00"))
+            fun background() = button.captureToImage().toPixelMap().let { it[it.width / 2, 5] }
+            val updating = background()
+            val bounds = button.getUnclippedBoundsInRoot()
+            compose.mainClock.advanceTimeBy(240)
+            assertTrue("Unexpected cart tint for $count items", (updating == background()) == reduced)
+            assertTrue(bounds == button.getUnclippedBoundsInRoot())
+            compose.mainClock.autoAdvance = true
+        }
+    }
+
+    @Test fun reducedMotionTransfersTheSizeHighlightOnTheFirstFrame() {
+        compose.setContent {
+            CompositionLocalProvider(LocalOrderingReducedMotion provides true) { MenuPreview() }
+        }
+        compose.onNodeWithText("Iced latte").performSemanticsAction(SemanticsActions.OnClick)
+        // Sample the top padding, clear of text and the radio button.
+        fun background(size: String) = compose.onNodeWithText(size).captureToImage().toPixelMap().let {
+            it[it.width / 2, 3]
+        }
+        val selected = background("Medium")
+        val plain = background("Large")
+        assertTrue("Chosen size should stand out across the row", selected != plain)
+        compose.mainClock.autoAdvance = false
+        compose.onNodeWithText("Large").performSemanticsAction(SemanticsActions.OnClick)
+        compose.mainClock.advanceTimeByFrame()
+        compose.onNodeWithText("Large").assertIsSelected().assert(hasText("₱145.00"))
+        assertTrue(background("Large") == selected && background("Medium") == plain)
+    }
+
     @Test fun sizeOptionsExposeStockAndKeepQuantityWhenReselectingTheSameSize() {
         compose.setContent { MenuPreview() }
         compose.onNodeWithText("Iced latte").performClick()
@@ -267,6 +372,39 @@ class MenuPreviewTest {
         compose.onNodeWithText("Add to cart").performClick()
         compose.onNodeWithText("View cart · 2 items").performClick()
         compose.onNodeWithText("Total: ₱290.00").assertIsDisplayed()
+    }
+
+    @Test fun onlyTheEditedLineChangesTintWhenAdjustingTheCart() {
+        compose.setContent { MenuPreview() }
+        for (item in listOf("Iced latte", "Cinnamon bun")) {
+            compose.onNodeWithText(item).performClick()
+            compose.onNodeWithText("Add to cart").performClick()
+        }
+        compose.onNodeWithText("View cart · 2 items").performClick()
+        val increase = compose.onNodeWithContentDescription("Increase quantity of Iced latte (Medium)")
+        fun background(text: String) = compose.onNodeWithText(text).captureToImage().toPixelMap()[0, 0]
+        val bun = background("1 × ₱75.00 each")
+        compose.mainClock.autoAdvance = false
+        increase.performSemanticsAction(SemanticsActions.OnClick)
+        compose.mainClock.advanceTimeBy(48)
+        val edited = background("2 × ₱120.00 each")
+        compose.onNodeWithText("Total: ₱315.00").assertIsDisplayed()
+        assertTrue(bun == background("1 × ₱75.00 each"))
+        compose.mainClock.advanceTimeBy(240)
+        assertTrue("The edited row should settle", edited != background("2 × ₱120.00 each"))
+        compose.mainClock.autoAdvance = true
+    }
+
+    @Test fun increasingQuantityShowsTheSubtotalWithoutMovingTheControls() {
+        compose.setContent { Box(Modifier.width(390.dp)) { MenuPreview() } }
+        compose.onNodeWithText("Iced latte").performClick()
+        val increase = compose.onNodeWithContentDescription("Increase quantity of Iced latte (Medium)")
+        val add = compose.onNodeWithText("Add to cart")
+        val before = listOf(increase, add).map { it.getUnclippedBoundsInRoot() }
+        increase.performClick()
+        compose.onNodeWithText("₱240.00 total").assertIsDisplayed()
+        val after = listOf(increase, add).map { it.getUnclippedBoundsInRoot() }
+        assertTrue("Quantity controls moved: $before → $after", before == after)
     }
 
     @Test fun productQuantityResetsOnSizeChangeAndCountsOnlyRemainingStock() {

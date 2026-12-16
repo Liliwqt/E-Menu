@@ -3,6 +3,8 @@ package com.example.androidkiosk.ui.menu.components
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.Density
@@ -46,7 +48,9 @@ class ManualQrPaymentOverlayTest {
                     OrderSubmissionState(orderId=order.id, isComplete=true, paymentStatus="CUSTOMER_REPORTED_PAID"), {}, {}, {}, {})
             }
         } }
-        compose.onNodeWithText("Payment reported · awaiting staff verification").assertExists()
+        compose.onNodeWithText("Payment reported · awaiting staff verification")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
+        compose.onNodeWithText("Payment confirmed").assertDoesNotExist()
         compose.onNodeWithText("Done").assertIsDisplayed()
         compose.onNodeWithText("I’ve paid · submit for review").assertDoesNotExist()
     }

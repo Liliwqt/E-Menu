@@ -1,5 +1,7 @@
 package com.touch.ordering.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -17,12 +19,14 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -75,7 +79,8 @@ fun ProductOptions(
             Text(formatPrice(choice.price), style = MaterialTheme.typography.headlineLarge,
                 fontWeight = FontWeight.ExtraBold, color = accent)
         }
-        choice.line?.takeIf { it.quantity > 1 }?.let {
+        // Compact layouts pin the controls separately. Full-width layouts put the total on Add.
+        choice.line?.takeIf { compact && it.quantity > 1 }?.let {
             Text("${formatPrice(it.subtotal)} total", style = MaterialTheme.typography.titleMedium, color = secondary)
         }
         if (product.sizes.isNotEmpty()) {
@@ -93,8 +98,12 @@ fun ProductOptions(
                         else -> "$name ${if (difference > 0) "+" else "−"}${formatPrice(abs(difference))}"
                     }
                     optionFrame(selected) {
+                        val shape = MaterialTheme.shapes.small
+                        val outline = if (selected) accent else MaterialTheme.colorScheme.outlineVariant
                         FlowRow(
                             modifier = Modifier.then(if (compact) Modifier else Modifier.fillMaxWidth())
+                                .clip(shape).background(selectionTint(selected, accent))
+                                .border(1.dp, outline, shape)
                                 .selectable(selected, enabled = available, role = Role.RadioButton) { details.select(name) }
                                 .heightIn(min = 48.dp).padding(horizontal = 8.dp, vertical = 4.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -102,10 +111,13 @@ fun ProductOptions(
                             itemVerticalAlignment = Alignment.CenterVertically
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                RadioButton(selected, onClick = null, enabled = available,
-                                    colors = RadioButtonDefaults.colors(selectedColor = accent, unselectedColor = secondary))
+                                // Reset the built-in dot animation without recreating the focusable row.
+                                key(if (LocalOrderingReducedMotion.current) selected else null) {
+                                    RadioButton(selected, onClick = null, enabled = available,
+                                        colors = RadioButtonDefaults.colors(selectedColor = accent, unselectedColor = secondary))
+                                }
                                 Text(label, Modifier.padding(horizontal = 8.dp),
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                    fontWeight = FontWeight.Medium,
                                     color = if (!available) secondary else if (selected) accent else primary)
                             }
                             if (!compact && available) Text(formatPrice(MenuQuantityRules.effectivePrice(product.price, difference)))
