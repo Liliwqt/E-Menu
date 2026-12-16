@@ -23,7 +23,7 @@ final class DeviceSession: ObservableObject {
         started = true
         let entry: PendingCounter.Entry?
         do {
-            entry = try PendingCounter.load()
+            entry = try PendingCounter.readEntry()
         } catch {
             status = "Cannot read device storage. Unlock and reopen the app."
             return
@@ -140,7 +140,7 @@ final class DeviceSession: ObservableObject {
             if self.menu == nil {
                 if self.checkoutEnabled, branch == "company-demo/branches/branch-test", let uid = self.uid {
                     do {
-                        let saved = try PendingCounter.load()
+                        let saved = try PendingCounter.readEntry()
                         guard Auth.auth().currentUser?.uid == uid, saved == nil || saved?.uid == uid,
                               catalog.enableCounter(storage: PendingCounter(uid: uid), savedBody: saved?.body,
                                   transport: LocalCounter(session: self, catalog: catalog, uid: uid)) else {

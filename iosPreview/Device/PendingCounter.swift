@@ -18,7 +18,7 @@ final class PendingCounter: NSObject, CounterStorage {
 
     init(uid: String) { self.uid = uid }
 
-    static func load() throws -> Entry? {
+    static func readEntry() throws -> Entry? {
         var query = key
         query[kSecReturnData as String] = true
         var result: CFTypeRef?
@@ -40,7 +40,7 @@ final class PendingCounter: NSObject, CounterStorage {
     }
 
     func discard(body: String) -> Bool {
-        guard let entry = try? Self.load(), entry.uid == uid, entry.body == body else { return false }
+        guard let entry = try? Self.readEntry(), entry.uid == uid, entry.body == body else { return false }
         return SecItemDelete(Self.key as CFDictionary) == errSecSuccess
     }
 }
