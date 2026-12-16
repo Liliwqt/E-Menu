@@ -93,6 +93,90 @@ class MenuPreviewTest {
         compose.onNodeWithText("Your cart is empty").assertIsDisplayed()
     }
 
+    private class TestStorage : CounterStorage {
+        var saved: String? = null
+        var locked = false
+        override fun save(body: String): Boolean {
+            if (locked) return false
+            saved = body
+            return true
+        }
+        override fun discard(body: String): Boolean {
+            if (locked || saved != body) return false
+            saved = null
+            return true
+        }
+    }
+
+    @Test fun invalidSavedCounterOrderCannotEnableCheckout() {
+        val menu = DeviceCatalog()
+        val storage = TestStorage()
+        val body = """{"companyId":"company-demo","branchId":"branch-test","orderId":"afe321dc-b940-4523-a49c-403b734241ad","paymentMethod":"COUNTER","customerName":"Demo","expectedTotal":90,"items":[{"itemId":"tea","categoryId":"Drinks","size":"","quantity":1,"expectedUnitPrice":90}]}"""
+        for (invalid in listOf("{}", body.replace("branch-test", "branch-other"), body.replace("COUNTER", "QR"),
+            body.replace("afe321dc", "bad"), body.replace(":90,", ":-1,"), body.replace("quantity\":1", "quantity\":0"),
+            body.replace("Demo", ""), body.replace("\"items\"", "\"orderSource\":\"ios\",\"items\""))) {
+            assertTrue(!menu.enableCounter(storage, invalid) { error("Never replay corrupted requests") })
+        }
+    }
+
+    @Test fun lockedStorageNeverSendsOrRepeatsAnAcceptedOrder() {
+        val menu = DeviceCatalog()
+        val storage = TestStorage().apply { locked = true }
+        val attempts = mutableListOf<CounterRequest>()
+        menu.update("""{"Drinks":{"tea":{"name":"Jasmine tea","price":90}}}""", "{}")
+        menu.enableCounter(storage) { attempts.add(it) }
+        reviewTea(menu)
+        val place = compose.onNodeWithText("Place test order")
+        place.performClick()
+        compose.onNodeWithText("Order not sent", substring = true).assertIsDisplayed()
+        assertTrue(attempts.isEmpty())
+        storage.locked = false
+        place.performClick()
+        compose.runOnIdle {
+            storage.locked = true
+            attempts.single().run { complete(200, receipt(90)) }
+        }
+        compose.onNodeWithText("Retry same order").assertDoesNotExist()
+        storage.locked = false
+        compose.onNodeWithText("Retry storage").performClick()
+        compose.onNodeWithText("Unpaid · Pay at Counter").assertIsDisplayed()
+        org.junit.Assert.assertEquals(1, attempts.size)
+        org.junit.Assert.assertNull(storage.saved)
+    }
+
+    @Test fun interruptedCounterOrderRequiresExplicitRetryAfterRestart() {
+        val menu = DeviceCatalog()
+        val storage = TestStorage()
+        val attempts = mutableListOf<CounterRequest>()
+        menu.update("""{"Drinks":{"tea":{"name":"Jasmine tea","price":90}}}""", "{}")
+        menu.enableCounter(storage) {
+            org.junit.Assert.assertEquals(it.body, storage.saved)
+            attempts.add(it)
+        }
+        reviewTea(menu)
+        compose.onNodeWithText("Place test order").performClick()
+        val original = attempts.single()
+        compose.runOnIdle {
+            menu.clear()
+            menu.enableCounter(storage, storage.saved) { attempts.add(it) }
+        }
+        compose.onNodeWithText("Total: ₱90.00").assertIsDisplayed()
+        compose.onNodeWithText("Alex", substring = true).assertDoesNotExist()
+        org.junit.Assert.assertEquals(1, attempts.size)
+        // A late response from the previous session must not erase the recovered request.
+        compose.runOnIdle { original.complete(200, original.receipt(90)) }
+        org.junit.Assert.assertEquals(original.body, storage.saved)
+        val retry = compose.onNodeWithText("Retry same order")
+        retry.performClick()
+        compose.runOnIdle { attempts.last().complete(403, "") }
+        org.junit.Assert.assertEquals(original.body, storage.saved)
+        retry.performClick()
+        org.junit.Assert.assertEquals(original.body, attempts.last().body)
+        compose.runOnIdle { attempts.last().complete(200, original.receipt(90)) }
+        compose.onNodeWithText("Unpaid · Pay at Counter").assertIsDisplayed()
+        org.junit.Assert.assertNull(storage.saved)
+    }
+
     @Test fun uncertainCounterOrderRetriesTheSameBodyAfterStockAndMenuChange() {
         val menu = DeviceCatalog()
         val categories = """{"Drinks":{"tea":{"name":"Jasmine tea","price":90}}}"""

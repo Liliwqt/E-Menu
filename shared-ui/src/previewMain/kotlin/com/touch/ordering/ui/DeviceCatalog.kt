@@ -14,8 +14,12 @@ class DeviceCatalog {
     internal var counter by mutableStateOf<CounterCheckout?>(null)
         private set
 
-    fun enableCounter(transport: CounterTransport) {
-        counter = CounterCheckout(transport::send)
+    fun enableCounter(storage: CounterStorage? = null, savedBody: String? = null, transport: CounterTransport): Boolean {
+        if (counter != null) return false
+        val checkout = CounterCheckout(storage, transport::send)
+        if (savedBody != null && (storage == null || !checkout.restore(savedBody))) return false
+        counter = checkout
+        return true
     }
 
     internal var sections by mutableStateOf(emptyList<MenuSection<Product>>())
@@ -49,6 +53,7 @@ class DeviceCatalog {
     }
 
     fun clear() {
+        counter?.close()
         counter = null
         sections = emptyList()
         stock = emptyMap()

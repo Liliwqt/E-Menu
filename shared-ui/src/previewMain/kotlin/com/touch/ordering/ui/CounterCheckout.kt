@@ -21,7 +21,13 @@ class CounterRequest internal constructor(val body: String, private var finish: 
     }
 }
 
-internal class CounterCheckout(private val send: (CounterRequest) -> Unit) {
+/** One protected slot, bound to the authorized device. Never replace another order. */
+interface CounterStorage {
+    fun save(body: String): Boolean
+    fun discard(body: String): Boolean
+}
+
+internal class CounterCheckout(private val storage: CounterStorage?, private val send: (CounterRequest) -> Unit) {
     private data class Order(val id: String, val total: Double, val body: String)
     private var pending by mutableStateOf<Order?>(null)
     val pendingTotal get() = pending?.total
@@ -34,11 +40,59 @@ internal class CounterCheckout(private val send: (CounterRequest) -> Unit) {
     var receipt by mutableStateOf<Receipt?>(null)
         private set
 
+    private var active = true
+
+    fun close() {
+        active = false
+        pending = null
+        receipt = null
+    }
+
     fun done() { receipt = null }
+
+    private fun JsonObject.text(key: String, max: Int, optional: Boolean = false): String {
+        val field = getValue(key).jsonPrimitive
+        require(field.isString && field.content.length <= max && (optional || field.content.isNotBlank()))
+        return field.content
+    }
+
+    private fun JsonObject.price(key: String): Double {
+        val field = getValue(key).jsonPrimitive
+        require(!field.isString && field.double in 0.0..1_000_000.0)
+        return field.double
+    }
+
+    @OptIn(kotlin.uuid.ExperimentalUuidApi::class)
+    private fun parseOrder(body: String): Order? = runCatching {
+        val row = Json.parseToJsonElement(body).jsonObject
+        require(row.size == 7 && row.toString() == body && row["companyId"] == JsonPrimitive("company-demo") &&
+            row["branchId"] == JsonPrimitive("branch-test") && row["paymentMethod"] == JsonPrimitive("COUNTER"))
+        val id = row.text("orderId", 36)
+        require(Uuid.parse(id).toString() == id)
+        val name = row.text("customerName", 80)
+        require(name == name.trim())
+        val items = row.getValue("items").jsonArray
+        require(items.size in 1..99)
+        for (item in items) with(item.jsonObject) {
+            require(size == 5)
+            text("categoryId", 120)
+            text("itemId", 120)
+            text("size", 40, optional = true)
+            price("expectedUnitPrice")
+            val quantity = getValue("quantity").jsonPrimitive
+            require(!quantity.isString && quantity.int in 1..99)
+        }
+        Order(id, row.price("expectedTotal"), body)
+    }.getOrNull()
+
+    fun restore(body: String): Boolean {
+        pending = parseOrder(body) ?: return false
+        return true
+    }
 
     @OptIn(kotlin.uuid.ExperimentalUuidApi::class)
     fun submit(draft: CheckoutDraft<Product>) {
-        if (pending != null || receipt != null || !draft.canConfirm) return
+        if (!active || pending != null || receipt != null || !draft.canConfirm) return
         val id = Uuid.random().toString()
         val total = (draft.summary.total * 100).roundToLong() / 100.0
         val body = buildJsonObject {
@@ -60,12 +114,28 @@ internal class CounterCheckout(private val send: (CounterRequest) -> Unit) {
                 }
             }
         }.toString()
+        val order = parseOrder(body)
+        if (order == null) {
+            rejection = "Order not sent. Review your cart and current prices."
+            return
+        }
+        if (storage?.save(body) == false) {
+            rejection = "Order not sent. Ask staff to check device storage."
+            return
+        }
         rejection = null
-        pending = Order(id, total, body)
+        pending = order
         dispatch(recovering = false)
     }
 
-    fun retry() = dispatch(recovering = true)
+    val needsCleanup get() = pending != null && (receipt != null || rejection != null)
+
+    fun retry() {
+        val order = pending ?: return
+        if (needsCleanup) {
+            if (storage?.discard(order.body) != false) pending = null
+        } else dispatch(recovering = true)
+    }
 
     fun edit() { rejection = null }
 
@@ -74,6 +144,7 @@ internal class CounterCheckout(private val send: (CounterRequest) -> Unit) {
         val (id, total, body) = pending ?: return
         sending = true
         send(CounterRequest(body) { status, response ->
+            if (!active) return@CounterRequest
             sending = false
             if (status == 200) receipt = runCatching {
                 val result = Json.parseToJsonElement(response).jsonObject
@@ -91,7 +162,9 @@ internal class CounterCheckout(private val send: (CounterRequest) -> Unit) {
                 400, 404, 409, 422 -> "Order not accepted. Review your cart and current prices."
                 else -> null
             }
-            if (receipt != null || rejection != null) pending = null
+            if (receipt != null || rejection != null) {
+                if (storage?.discard(body) != false) pending = null
+            }
         })
     }
 }

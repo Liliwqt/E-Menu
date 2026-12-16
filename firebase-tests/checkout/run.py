@@ -26,6 +26,7 @@ def main():
     import firebase_admin
     import uvicorn
     from fastapi import Depends, FastAPI, HTTPException
+    from fastapi.responses import Response
     from firebase_admin import db
     from google.auth.credentials import AnonymousCredentials
     from touchorders_core.api.auth import FirebaseIdentityVerifier
@@ -50,6 +51,17 @@ def main():
             raise HTTPException(400, "Only disposable Pay at Counter fixtures are allowed")
 
     app.include_router(router, dependencies=[Depends(counter_fixture)])
+
+    @app.middleware("http")
+    async def simulate_lost_receipt(request, call_next):
+        response = await call_next(request)
+        # Only the emulator test runner can arm this fault, never the order payload.
+        if response.status_code == 200:
+            drop = db.reference("checkoutFixture/dropNextReceipt")
+            if drop.get() is True:
+                drop.delete()
+                return Response(status_code=503)
+        return response
 
     # Bind before sending any credentials, so a port conflict cannot redirect a test.
     with socket.create_server(("127.0.0.1", 8765)) as listener:

@@ -73,12 +73,20 @@ internal fun PreviewMenu(
                     val pending = counter?.pendingTotal
                     if (pending != null) {
                         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-                            Text(if (counter.sending) "Sending test order…" else "Order not confirmed",
-                                style = MaterialTheme.typography.headlineMedium)
+                            val title = when {
+                                counter.sending -> "Sending test order…"
+                                counter.needsCleanup -> counter.receipt?.let { "Test order ${it.number} · Unpaid" }
+                                    ?: "Order not accepted"
+                                else -> "Order not confirmed"
+                            }
+                            Text(title, style = MaterialTheme.typography.headlineMedium)
                             Text("Total: ${pesos(pending)}", Modifier.padding(vertical = 16.dp))
-                            if (!counter.sending) Text("Retry to check this order without placing another one.")
+                            if (counter.needsCleanup) Text("Ask staff to unlock device storage. Retrying won’t send the order again.")
+                            else if (!counter.sending) Text("Retry sends the same order. If it was already accepted, you’ll get the original receipt.")
                         }
-                        if (!counter.sending) PreviewButton("Retry same order", onClick = counter::retry)
+                        if (!counter.sending) PreviewButton(
+                            if (counter.needsCleanup) "Retry storage" else "Retry same order", onClick = counter::retry
+                        )
                         return@Column
                     }
                     val receipt = counter?.receipt

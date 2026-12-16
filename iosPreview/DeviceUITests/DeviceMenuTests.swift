@@ -30,7 +30,8 @@ final class DeviceMenuTests: XCTestCase {
         let plan = "billingEntitlements/company-demo/branch-test"
         try await seed([
             "kioskEnrollments/\(uid)": ["companyId": "company-demo", "branchId": "branch-test", "isActive": true],
-            "\(branch)/kiosks/\(uid)": ["kioskUid": uid, "isActive": true],
+            "\(branch)/kiosks/\(uid)": ["kioskUid": uid, "isActive": true, "devicePlatform": "ios"],
+            "checkoutFixture/dropNextReceipt": true,
             "\(branch)/categories/Drinks/tea": ["name": "Jasmine tea", "price": 90, "sizes": ["Medium": 0]],
             "\(branch)/inventory/Drinks/tea/sizes/Medium/stock": 1,
             plan: ["plan": "basic", "subscriptionStatus": "active", "periodEndAt": 1]
@@ -50,12 +51,41 @@ final class DeviceMenuTests: XCTestCase {
         XCTAssertFalse(label("Unpaid").exists)
         try await seed(["\(plan)/periodEndAt": Int(Date().addingTimeInterval(3600).timeIntervalSince1970 * 1000)])
         label("Place test order").tap()
+        // The fixture hides the first success after the branch transaction commits.
+        XCTAssertTrue(label("Retry same order").waitForExistence(timeout: 20), app.debugDescription)
+        app.terminate()
+        try await seed(["kioskEnrollments/\(uid)/isActive": false])
+        app.launch()
+        XCTAssertTrue(label("Device registration inactive").waitForExistence(timeout: 30), app.debugDescription)
+        XCTAssertEqual(app.staticTexts["deviceID"].label, uid)
+        XCTAssertFalse(label("Retry same order").exists)
+        XCTAssertFalse(label("₱90.00").exists)
+        try await seed(["kioskEnrollments/\(uid)/isActive": true])
+        XCTAssertTrue(label("Retry same order").waitForExistence(timeout: 20), app.debugDescription)
+        XCTAssertFalse(label("Alex").exists)
+        label("Retry same order").tap()
         XCTAssertTrue(label("Unpaid · Pay at Counter").waitForExistence(timeout: 20), app.debugDescription)
+        let url = URL(string: "http://127.0.0.1:9000/\(branch)/logs.json?ns=demo-menu-kiosk-default-rtdb")!
+        var request = URLRequest(url: url, timeoutInterval: 10)
+        request.setValue("Bearer owner", forHTTPHeaderField: "Authorization")
+        let (data, _) = try await URLSession.shared.data(for: request)
+        let logs = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: [String: Any]])
+        XCTAssertEqual(logs.count, 1)
+        let order = try XCTUnwrap(logs.values.first)
+        XCTAssertEqual(order["submittedByUid"] as? String, uid)
+        XCTAssertEqual(order["devicePlatform"] as? String, "ios")
+        let number = try XCTUnwrap(order["orderNumber"] as? String)
+        XCTAssertTrue(label("Test order \(number)").exists)
         XCTAssertTrue(label("Total: ₱90.00").exists)
         label("Done").tap()
         XCTAssertTrue(label("Sold out").waitForExistence(timeout: 15))
         label("View cart").tap()
         XCTAssertTrue(label("Your cart is empty").waitForExistence(timeout: 10))
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(label("Device registration required").waitForExistence(timeout: 30))
+        XCTAssertNotEqual(app.staticTexts["deviceID"].label, uid)
+        XCTAssertFalse(label("Retry same order").exists)
     }
 
     @MainActor

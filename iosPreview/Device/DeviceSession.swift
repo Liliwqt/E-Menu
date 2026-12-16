@@ -10,6 +10,7 @@ final class DeviceSession: ObservableObject {
     @Published private(set) var uid: String?
     @Published private(set) var menu: DeviceCatalog?
 
+    private let checkoutEnabled = ProcessInfo.processInfo.arguments.contains("-testCounterCheckout")
     private var started = false
     private var enrollment: DatabaseReference?
     private var branchReads: [DatabaseReference] = []
@@ -20,12 +21,35 @@ final class DeviceSession: ObservableObject {
     func start() async {
         guard !started else { return }
         started = true
+        let entry: PendingCounter.Entry?
+        do {
+            entry = try PendingCounter.load()
+        } catch {
+            status = "Cannot read device storage. Unlock and reopen the app."
+            return
+        }
         let auth = Auth.auth()
         do {
-            // The Auth emulator has no persistent accounts between test runs.
-            try auth.signOut()
-            let result = try await auth.signInAnonymously()
-            let id = result.user.uid
+            let id: String
+            if let entry {
+                // Never sign out the one identity that can reconcile this order.
+                guard checkoutEnabled, let user = auth.currentUser, user.isAnonymous,
+                      user.uid == entry.uid else {
+                    status = "Pending test order. Reopen checkout with the original device session."
+                    return
+                }
+                try await user.reload()
+                guard auth.currentUser?.uid == entry.uid else {
+                    status = "Device signed out. Ask staff to check the pending test order."
+                    return
+                }
+                id = entry.uid
+            } else {
+                // The Auth emulator has no persistent accounts between test runs.
+                try auth.signOut()
+                let result = try await auth.signInAnonymously()
+                id = result.user.uid
+            }
             uid = id
             status = "Checking device registration…"
             _ = auth.addStateDidChangeListener { [weak self] _, user in
@@ -114,9 +138,19 @@ final class DeviceSession: ObservableObject {
             let catalog = self.menu ?? DeviceCatalog()
             catalog.update(categories: categories, inventory: inventory)
             if self.menu == nil {
-                if branch == "company-demo/branches/branch-test", let uid = self.uid,
-                   ProcessInfo.processInfo.arguments.contains("-testCounterCheckout") {
-                    catalog.enableCounter(transport: LocalCounter(session: self, catalog: catalog, uid: uid))
+                if self.checkoutEnabled, branch == "company-demo/branches/branch-test", let uid = self.uid {
+                    do {
+                        let saved = try PendingCounter.load()
+                        guard Auth.auth().currentUser?.uid == uid, saved == nil || saved?.uid == uid,
+                              catalog.enableCounter(storage: PendingCounter(uid: uid), savedBody: saved?.body,
+                                  transport: LocalCounter(session: self, catalog: catalog, uid: uid)) else {
+                            self.stopBranch("Cannot verify pending test order. Ask staff for help.")
+                            return
+                        }
+                    } catch {
+                        self.stopBranch("Cannot read device storage. Unlock and reopen the app.")
+                        return
+                    }
                 }
                 self.menu = catalog
             }

@@ -22,7 +22,7 @@ def check_orders():
             response = client.post("http://127.0.0.1:8765/api/orders", headers=headers, json=ORDER | changes)
             if response.status_code != expected:
                 raise AssertionError(f"{case}: expected HTTP {expected}, received {response.status_code}")
-            return response.json()
+            return response.json() if response.content else None
 
         post("missing ID token", 401)
         post("malformed token", 401, "not-an-id-token")
@@ -44,7 +44,7 @@ def check_orders():
         expires = int(time() * 1000) + 60_000
         plan.set({"plan": "basic", "subscriptionStatus": "active", "periodEndAt": expires})
         branch.set({
-            "kiosks": {uid: {"isActive": True}},
+            "kiosks": {uid: {"isActive": True, "devicePlatform": "ios"}},
             "categories": {"Drinks": {"tea": {"name": "Tea", "price": 90, "sizes": {"Large": 20}}}},
             "inventory": {"Drinks": {"tea": {"sizes": {"Large": {"stock": 2}}}}},
         })
@@ -67,14 +67,29 @@ def check_orders():
         post("tampered total", 409, token, expectedTotal=1)
         post("unknown size", 409, token, items=[ORDER["items"][0] | {"size": "Small"}])
 
+        post("forged platform", 422, token, devicePlatform="android")
         receipt = post("active device and current cart", 200, token)
         if receipt != {"orderId": ORDER["orderId"], "orderNumber": "AFE321DC", "total": 110,
                        "paymentStatus": "PAY_AT_COUNTER", "duplicate": False}:
             raise AssertionError("Expected an unpaid Pay at Counter receipt for the submitted order")
+        branch.child(f"kiosks/{uid}/devicePlatform").set("android")
         if post("same ID retry", 200, token) != receipt | {"duplicate": True}:
             raise AssertionError("Retry must return the original receipt, marked duplicate")
-        # Two units available: the retry must leave exactly one for the next order.
-        post("last unit", 200, token, orderId=str(uuid4()))
+        first = branch.child(f"logs/{ORDER['orderId']}").get()
+        if first.get("devicePlatform") != "ios" or first["orderSource"] != "android_kiosk":
+            raise AssertionError("Retry must preserve the original registration platform and ledger protection")
+        # Lose a committed response, then recover even though the last unit is gone.
+        last_id = str(uuid4())
+        db.reference("checkoutFixture/dropNextReceipt").set(True)
+        post("lost receipt", 503, token, orderId=last_id)
+        recovered = post("recover last unit", 200, token, orderId=last_id)
+        if recovered["duplicate"] is not True or recovered["orderId"] != last_id:
+            raise AssertionError("Only a duplicate of the committed order can recover the receipt")
+        logs = branch.child("logs").get()
+        if len(logs) != 2 or logs[last_id].get("devicePlatform") != "android":
+            raise AssertionError("Expected exactly two orders attributed at commit")
+        if branch.child("inventory/Drinks/tea/sizes/Large/stock").get() != 0:
+            raise AssertionError("Expected one stock deduction per order")
         post("sold out", 409, token, orderId=str(uuid4()))
 
         # A previously valid ID token must not bypass check_revoked on a retry.
