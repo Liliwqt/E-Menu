@@ -35,7 +35,11 @@ jobs:
       - name: Install Debian package
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get install -y ./shared-ui/build/compose/binaries/main/deb/*.deb x11-utils xvfb
+          # The minimal runner lacks the XDG menu directories provided by Ubuntu Desktop.
+          sudo apt-get install -y gnome-menus x11-utils xvfb
+          sudo apt-get install -y ./shared-ui/build/compose/binaries/main/deb/*.deb
+          desktop=$(dpkg -L e-menu | awk '/\.desktop$/{print}')
+          test -f "/usr/share/applications/$(basename "$desktop")"
           echo "EMENU_TEST_EXE=$(dpkg -L e-menu | awk '/\/bin\/E-Menu$/{print}')" >> "$GITHUB_ENV"
       - name: Install MSI
         if: runner.os == 'Windows'
