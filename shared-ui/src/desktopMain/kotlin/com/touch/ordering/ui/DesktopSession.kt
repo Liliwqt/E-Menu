@@ -7,6 +7,8 @@ import kotlinx.coroutines.selects.onTimeout
 import kotlinx.coroutines.selects.select
 import java.io.IOException
 
+internal data class MenuAuthorization(val branch: DeviceBranch, val generation: Long)
+
 /** One serialized worker per window. Commands never outlive the catalog that created them. */
 internal class DesktopSession(private val api: DesktopApi, private val store: DeviceStore) {
     val menu = DeviceCatalog()
@@ -14,15 +16,21 @@ internal class DesktopSession(private val api: DesktopApi, private val store: De
         private set
     var deviceId by mutableStateOf(store.uid)
         private set
+    var menuAuthorization by mutableStateOf<MenuAuthorization?>(null)
+        private set
     private var token: DeviceToken? = null
     private var branch: DeviceBranch? = null
     private var generation = 0L
-    private class Attempt(val generation: Long, val request: CounterRequest)
+    private sealed interface Command
+    private class Attempt(val generation: Long, val request: CounterRequest) : Command
+    private class Check(val expected: DeviceBranch?, val answer: CompletableDeferred<MenuAuthorization?>) : Command
     private val queue = Channel<Attempt>(Channel.UNLIMITED)
+    private val checks = Channel<Check>(1)
 
     private fun pause(reason: String) {
         generation++
         branch = null
+        menuAuthorization = null
         menu.clear()
         status = reason
     }
@@ -52,6 +60,7 @@ internal class DesktopSession(private val api: DesktopApi, private val store: De
                     }) return pause("Check previous order")
                 branch = scope
             }
+            menuAuthorization = MenuAuthorization(scope, generation)
             status = "Menu"
         } catch (_: DeviceDenied) {
             token = null
@@ -61,13 +70,40 @@ internal class DesktopSession(private val api: DesktopApi, private val store: De
         }
     }
 
+    /**
+     * Recheck the server after the operator asks to enter. The browser cannot supply enrollment:
+     * its selected workspace must match the device's own active enrollment. The session serializes
+     * this with all token, catalog and checkout work.
+     */
+    suspend fun authorizeMenu(expected: DeviceBranch?): MenuAuthorization? {
+        if (expected != null && !expected.valid()) return null
+        val answer = CompletableDeferred<MenuAuthorization?>()
+        if (!checks.trySend(Check(expected, answer)).isSuccess) return null
+        return try {
+            withTimeoutOrNull(30_000) { answer.await() }
+        } finally {
+            answer.cancel()
+        }
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
     suspend fun sendNext(waitMillis: Long = 4_000) {
         // Select atomically so a poll timeout cannot consume and lose a submitted order.
-        val attempt = select<Attempt?> {
+        val command = select<Command?> {
             queue.onReceive { it }
+            checks.onReceive { it }
             onTimeout(waitMillis) { null }
         } ?: return
+        if (command is Check) {
+            if (command.answer.isActive) {
+                sync()
+                command.answer.complete(menuAuthorization?.takeIf {
+                    command.expected == null || command.expected == it.branch
+                })
+            }
+            return
+        }
+        val attempt = command as Attempt
         if (attempt.generation != generation) return
         val request = attempt.request
         try {
@@ -94,6 +130,7 @@ internal class DesktopSession(private val api: DesktopApi, private val store: De
         } finally {
             pause("Disconnected")
             queue.close()
+            checks.close()
         }
     }
 }

@@ -37,7 +37,11 @@ kotlin {
             }
         }
         val desktopMain by getting {
-            dependencies { implementation(compose.desktop.currentOs) }
+            dependencies {
+                implementation(compose.desktop.currentOs)
+                // Ubuntu’s system WebKitGTK, not a bundled browser or a runtime download.
+                implementation("net.java.dev.jna:jna:5.18.1")
+            }
         }
     }
 }
