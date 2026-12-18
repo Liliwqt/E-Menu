@@ -27,7 +27,13 @@ interface CounterStorage {
     fun discard(body: String): Boolean
 }
 
-internal class CounterCheckout(private val storage: CounterStorage?, private val send: (CounterRequest) -> Unit) {
+internal class CounterCheckout(
+    private val companyId: String,
+    private val branchId: String,
+    val testOrder: Boolean,
+    private val storage: CounterStorage?,
+    private val send: (CounterRequest) -> Unit
+) {
     private data class Order(val id: String, val total: Double, val body: String)
     private var pending by mutableStateOf<Order?>(null)
     val pendingTotal get() = pending?.total
@@ -65,8 +71,8 @@ internal class CounterCheckout(private val storage: CounterStorage?, private val
     @OptIn(kotlin.uuid.ExperimentalUuidApi::class)
     private fun parseOrder(body: String): Order? = runCatching {
         val row = Json.parseToJsonElement(body).jsonObject
-        require(row.size == 7 && row.toString() == body && row["companyId"] == JsonPrimitive("company-demo") &&
-            row["branchId"] == JsonPrimitive("branch-test") && row["paymentMethod"] == JsonPrimitive("COUNTER"))
+        require(row.size == 7 && row.toString() == body && row["companyId"] == JsonPrimitive(companyId) &&
+            row["branchId"] == JsonPrimitive(branchId) && row["paymentMethod"] == JsonPrimitive("COUNTER"))
         val id = row.text("orderId", 36)
         require(Uuid.parse(id).toString() == id)
         val name = row.text("customerName", 80)
@@ -96,8 +102,8 @@ internal class CounterCheckout(private val storage: CounterStorage?, private val
         val id = Uuid.random().toString()
         val total = (draft.summary.total * 100).roundToLong() / 100.0
         val body = buildJsonObject {
-            put("companyId", "company-demo")
-            put("branchId", "branch-test")
+            put("companyId", companyId)
+            put("branchId", branchId)
             put("paymentMethod", "COUNTER")
             put("customerName", draft.customerName)
             put("orderId", id)

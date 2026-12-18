@@ -1,4 +1,5 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 
 plugins {
     kotlin("multiplatform")
@@ -41,6 +42,50 @@ kotlin {
     }
 }
 
+// The same public client configuration used by the portal. No server credentials.
+val webKey = providers.environmentVariable("EMENU_FIREBASE_WEB_KEY").orElse("")
+val desktopVersion = "1.2.0"
+val clientConfig = tasks.register("desktopClientConfig") {
+    inputs.property("webKey", webKey)
+    inputs.property("version", desktopVersion)
+    val file = layout.buildDirectory.file("generated/desktopClient/emenu.properties")
+    outputs.file(file)
+    doLast {
+        file.get().asFile.apply {
+            parentFile.mkdirs()
+            writeText("version=$desktopVersion\napiKey=${webKey.get()}\n")
+        }
+    }
+}
+tasks.named<ProcessResources>("desktopProcessResources") { from(clientConfig) }
+tasks.matching { it.name in setOf("packageMsi", "packageDeb", "createDistributable") }.configureEach {
+    doFirst {
+        check(webKey.get().matches(Regex("AIza[\\w-]{35}"))) { "Use firebase-tests/checkout/desktop.py package" }
+    }
+}
+
 compose.desktop {
-    application { mainClass = "com.touch.ordering.ui.DesktopKt" }
+    application {
+        mainClass = "com.touch.ordering.ui.DesktopKt"
+        nativeDistributions {
+            targetFormats(TargetFormat.Deb, TargetFormat.Msi)
+            packageName = "E-Menu"
+            packageVersion = desktopVersion
+            vendor = "Touch"
+            description = "Branch menu and Pay at Counter ordering"
+            modules("java.net.http", "jdk.crypto.ec", "jdk.unsupported", "java.management")
+            linux {
+                packageName = "e-menu"
+                debMaintainer = "touch.support1@gmail.com"
+                menuGroup = "Office"
+                shortcut = true
+            }
+            windows {
+                menuGroup = "E-Menu"
+                menu = true
+                shortcut = true
+                upgradeUuid = "4165f70d-16d8-422c-aaf8-5e9e645cef92"
+            }
+        }
+    }
 }

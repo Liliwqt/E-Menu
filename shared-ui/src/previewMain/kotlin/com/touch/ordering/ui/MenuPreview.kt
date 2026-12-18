@@ -38,7 +38,7 @@ private val sampleSections = menuSections(listOf(latte, bun), listOf(
     MenuSection("Bakery", listOf(bun, Product("Bakery", "roll", "Cheese roll", 55.0)))
 ))
 private val sampleStock = mapOf("Drinks/latte" to mapOf("Medium" to 8, "Large" to 2, "Small" to 0))
-private val colors = lightColorScheme(
+internal val colors = lightColorScheme(
     primary = Color(0xFF5D4037), onPrimary = Color.White,
     secondaryContainer = Color(0xFFF0E4DA), onSecondaryContainer = Color(0xFF4E342E),
     surface = Color(0xFFFFFBF7), onSurface = Color(0xFF2C1B14),
@@ -67,6 +67,8 @@ internal fun PreviewMenu(
     var name by rememberCheckoutName(lines)
     val draft = remember(lines, name) { CheckoutDraft(lines, name) }
     val summary = draft.summary
+    val live = counter?.testOrder == false
+    val orderLabel = if (live) "Order" else "Test order"
     MaterialTheme(colorScheme = colors, shapes = Shapes(extraLarge = RoundedCornerShape(10.dp))) {
         Surface(Modifier.fillMaxSize()) {
             BoxWithConstraints(contentAlignment = Alignment.TopCenter, modifier = Modifier.safeDrawingPadding()) {
@@ -76,8 +78,8 @@ internal fun PreviewMenu(
                     if (pending != null) {
                         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                             val title = when {
-                                counter.sending -> "Sending test order…"
-                                counter.needsCleanup -> counter.receipt?.let { "Test order ${it.number} · Unpaid" }
+                                counter.sending -> if (live) "Sending order…" else "Sending test order…"
+                                counter.needsCleanup -> counter.receipt?.let { "$orderLabel ${it.number} · Unpaid" }
                                     ?: "Order not accepted"
                                 else -> "Order not confirmed"
                             }
@@ -94,7 +96,7 @@ internal fun PreviewMenu(
                     val receipt = counter?.receipt
                     if (receipt != null) {
                         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-                            Text("Test order ${receipt.number}", style = MaterialTheme.typography.headlineMedium)
+                            Text("$orderLabel ${receipt.number}", style = MaterialTheme.typography.headlineMedium)
                             Text("Unpaid · Pay at Counter", Modifier.padding(vertical = 16.dp).orderConfirmation())
                             Text("Total: ${pesos(receipt.total)}", style = MaterialTheme.typography.titleLarge)
                         }
@@ -117,6 +119,7 @@ internal fun PreviewMenu(
                         Text(title, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
                         Text(when {
                             offline -> "Offline preview · Sample items only"
+                            live -> "Pay at the counter after placing your order."
                             counter != null -> "Local emulator · Test orders only"
                             else -> "Local emulator · Checkout unavailable"
                         }, color = colors.onSurfaceVariant)
@@ -135,7 +138,7 @@ internal fun PreviewMenu(
                                         else -> counter.rejection
                                     }
                                     if (message != null) Text(message, Modifier.padding(bottom = 16.dp), color = colors.error)
-                                    PreviewButton("Place test order", inStock && lines.size <= 99) { counter.submit(draft) }
+                                    PreviewButton(if (live) "Place order" else "Place test order", inStock && lines.size <= 99) { counter.submit(draft) }
                                 } else {
                                     Text("No order will be sent or payment taken.", Modifier.padding(vertical = 16.dp))
                                     PreviewButton("Finish preview") {

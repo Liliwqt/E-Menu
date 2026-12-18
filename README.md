@@ -4,7 +4,17 @@ E-Menu is an Android tablet ordering application for cafés, restaurants, cantee
 
 > The QR checkout records a **customer-reported payment**. Selecting **I've Paid** does not verify settlement with a bank or payment provider.
 
-## Overview
+## Desktop ordering
+
+The Compose desktop client targets Windows x64 (MSI) and Ubuntu 24.04 amd64 (DEB). Use **Get the app** on the [portal](https://touch-menu-web.online/) for verified downloads. The runtime is bundled. Install the MSI or run `sudo apt install ./E-Menu-1.2.0-linux-amd64.deb` from the download folder, then open **E-Menu**. Windows builds are not Authenticode signed. Verify the release SHA-256 before installation.
+
+1. Use a dedicated, non-administrator OS account. Copy the Device ID from the app and register it under **Devices** in the intended branch in a separate portal browser. The menu opens automatically after approval.
+2. Desktop requires a connection and supports **Pay at Counter** only. A confirmed order is unpaid. If the receipt is interrupted, reopen under the same OS account and choose **Retry same order**. Do not start a replacement order. Ask staff to check Orders if access changes or recovery fails.
+3. Finish pending orders before upgrades or reassignment. Use **Help → Check for updates**, close the app, and install the newer verified package. Keep the profile in `%LOCALAPPDATA%\E-Menu` or `~/.local/share/e-menu`. It stores the refresh credential and at most one pending order encrypted with a key in the same private directory. Anybody with access to that account or a copy of the whole directory can recover the data. Do not share or clone profiles. Revoke retired devices in the portal.
+
+Build on the target OS with JDK 21 and Python 3 using `python firebase-tests/checkout/desktop.py package`. This fetches the public Firebase client configuration, not a service account. The desktop workflow installs each package, tests first launch, restart and access changes, then exercises checkout and lost-receipt recovery with a disposable branch and local emulators. Never test orders against production. Desktop has no Android admin panel or device lockdown.
+
+## Android overview
 
 This repository contains the **Android tablet kiosk / ordering application** for the E-Menu system. The tablet supports two practical usage modes:
 

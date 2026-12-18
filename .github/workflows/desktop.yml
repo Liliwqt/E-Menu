@@ -1,0 +1,81 @@
+name: Desktop installer checks
+on:
+  push:
+    branches: ['desktop/ordering-*']
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    env:
+      SKIKO_RENDER_API: SOFTWARE
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - name: Prepare a non-production Android configuration for Gradle
+        run: cp app/google-services.example.json app/google-services.json
+      - name: Package the desktop client with a bundled runtime
+        run: python firebase-tests/checkout/desktop.py package
+      - name: Install Debian package
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y ./shared-ui/build/compose/binaries/main/deb/*.deb x11-utils xvfb
+          echo "EMENU_TEST_EXE=$(dpkg -L e-menu | awk '/\/bin\/E-Menu$/{print}')" >> "$GITHUB_ENV"
+      - name: Install MSI
+        if: runner.os == 'Windows'
+        run: |
+          $msi = (Get-Item shared-ui/build/compose/binaries/main/msi/*.msi).FullName
+          $install = Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /norestart" -PassThru -Wait
+          if ($install.ExitCode -ne 0) { throw "MSI failed: $($install.ExitCode)" }
+          "EMENU_TEST_EXE=$env:ProgramFiles\E-Menu\E-Menu.exe" >> $env:GITHUB_ENV
+          # Git for Windows may check out a relative symlink as a text file.
+          if (!(Get-Item firebase-tests/database.rules.json).LinkType) {
+            Copy-Item database.rules.json firebase-tests/database.rules.json -Force
+          }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: firebase-tests/package-lock.json
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Liliwqt/E-Menu-Web
+          ref: 0627d8ad8973c2baf350b28d497b6a056ce2647d
+          path: test-backend
+          sparse-checkout: agent-core
+          persist-credentials: false
+      - run: python -m pip install -r test-backend/agent-core/requirements.txt 'httpx>=0.27,<1'
+      - run: npm ci --ignore-scripts
+        working-directory: firebase-tests
+      - name: Launch twice and verify checkout, stock and recovery using loopback only
+        working-directory: firebase-tests
+        env:
+          PYTHONPATH: ${{ github.workspace }}/test-backend/agent-core/src
+        run: ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} npx --no-install firebase emulators:exec --project demo-menu-kiosk --only "auth,database" "python checkout/run.py python checkout/desktop.py verify"
+      - name: Run desktop and shared regressions
+        run: ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} ./gradlew -PcomposeTargets=true :shared:jvmTest :shared-ui:desktopTest --rerun --console=plain
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: desktop-${{ matrix.os }}
+          path: |
+            shared-ui/build/compose/binaries/main/deb/*.deb
+            shared-ui/build/compose/binaries/main/msi/*.msi
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

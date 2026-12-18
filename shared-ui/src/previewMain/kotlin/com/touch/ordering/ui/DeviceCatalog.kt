@@ -9,14 +9,20 @@ import androidx.compose.ui.Modifier
 import com.touch.ordering.MenuSection
 import kotlinx.serialization.json.*
 
-/** One authorized emulator branch. Read-only unless the simulator host opts in. */
+/** One authorized branch. The simulator's public entry point stays fixture-only. */
 class DeviceCatalog {
     internal var counter by mutableStateOf<CounterCheckout?>(null)
         private set
 
-    fun enableCounter(storage: CounterStorage? = null, savedBody: String? = null, transport: CounterTransport): Boolean {
+    fun enableCounter(storage: CounterStorage? = null, savedBody: String? = null, transport: CounterTransport): Boolean =
+        enable(CounterCheckout("company-demo", "branch-test", true, storage, transport::send), storage, savedBody)
+
+    internal fun enableOrdering(
+        companyId: String, branchId: String, storage: CounterStorage, savedBody: String?, transport: CounterTransport
+    ): Boolean = enable(CounterCheckout(companyId, branchId, false, storage, transport::send), storage, savedBody)
+
+    private fun enable(checkout: CounterCheckout, storage: CounterStorage?, savedBody: String?): Boolean {
         if (counter != null) return false
-        val checkout = CounterCheckout(storage, transport::send)
         if (savedBody != null && (storage == null || !checkout.restore(savedBody))) return false
         counter = checkout
         return true
@@ -44,7 +50,7 @@ class DeviceCatalog {
             for ((category, rows) in counts) for ((id, record) in rows.fields()) {
                 put("$category/$id", buildMap {
                     for ((size, count) in record.fields()["sizes"].fields()) {
-                        val n = (count.fields()["stock"] ?: count).number() ?: continue
+                        val n = (count.fields()["stock"] ?: count.fields()["currentStock"] ?: count).number() ?: continue
                         if (n % 1.0 == 0.0 && n <= Int.MAX_VALUE) put(size, n.toInt().coerceAtLeast(0))
                     }
                 })
@@ -66,7 +72,7 @@ private fun JsonElement?.number() = (this as? JsonPrimitive)?.doubleOrNull?.take
 private fun JsonElement?.text() = (this as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
 
 private fun product(category: String, key: String, row: Map<String, JsonElement>): Product? {
-    val id = row["id"].text() ?: key
+    val id = key // The service prices by database key, not a mutable field in the product.
     if (category.isBlank() || id.isBlank() || '/' in id) return null
     val price = row["price"].number()?.takeIf { it >= 0.0 } ?: return null
     val name = row["name"].text() ?: return null
@@ -77,7 +83,9 @@ private fun product(category: String, key: String, row: Map<String, JsonElement>
         }
     }
     if (row["sizes"] != null && sizes.isEmpty()) return null
-    return Product(category, id, name, price, sizes, row["available"] == null || row["available"] == JsonPrimitive(true))
+    val available = row["manualUnavailable"] != JsonPrimitive(true) &&
+        (row["available"] == null || row["available"] == JsonPrimitive(true))
+    return Product(category, id, name, price, sizes, available)
 }
 
 @Composable
