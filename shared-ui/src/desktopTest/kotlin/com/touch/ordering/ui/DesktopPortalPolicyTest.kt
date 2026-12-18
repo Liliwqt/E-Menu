@@ -11,11 +11,13 @@ class DesktopPortalPolicyTest {
         assertTrue(panel.permitsNavigation("https://touch-menu-web.online/home/main-branch"))
         assertTrue(panel.permitsNavigation("https://device-streaming-ded679cd.firebaseapp.com/__/auth/handler"))
         assertTrue(panel.permitsNavigation("https://device-streaming-ded679cd.web.app/__/auth/handler"))
-        assertTrue(panel.permitsNavigation("https://identitytoolkit.googleapis.com/"))
         for (uri in listOf(
             "http://touch-menu-web.online/", "https://touch-menu-web.online:444/",
             "https://touch-menu-web.online.evil.test/", "https://example.test@touch-menu-web.online/",
             "https://other-project.web.app", "https://accounts.google.com", "file:///etc/passwd",
+            "https://identitytoolkit.googleapis.com/", "https://storage.googleapis.com/",
+            "https://device-streaming-ded679cd.firebaseapp.com/",
+            "https://device-streaming-ded679cd.web.app/home/main-branch",
             "javascript:alert(1)", "data:text/html,test", "http://127.0.0.1:5192/"
         )) assertFalse(uri, panel.permitsNavigation(uri))
     }

@@ -10,13 +10,39 @@ import org.junit.Test
 class DesktopOrderingTest {
     @get:Rule val compose = createComposeRule()
 
-    @Test fun updateCheckRequiresNewerStableVersionAndMatchingPlatformAsset() {
-        fun check(tag: String, file: String) = newerRelease("1.2.0", "linux-amd64.deb",
-            """{"tag_name":"v$tag","draft":false,"prerelease":false,"assets":[{"name":"E-Menu-$tag-$file","state":"uploaded"}]}""")
-        assertNull(check("1.1.9", "linux-amd64.deb"))
-        assertNull(check("1.2.1", "windows-x64.msi"))
-        assertNull(check("1.2.0", "linux-amd64.deb"))
-        assertEquals("1.10.0", check("1.10.0", "linux-amd64.deb"))
+    @Test fun updateCheckChoosesOnlyTheNewestMatchingPublicStableDesktopAsset() {
+        fun row(tag: String, file: String, draft: Boolean = false, prerelease: Boolean = false,
+                host: String = "https://github.com/Liliwqt/E-Menu"): String {
+            val name = "E-Menu-$tag-$file"
+            return """{"tag_name":"v$tag","draft":$draft,"prerelease":$prerelease,"assets":[
+                {"name":"$name","state":"uploaded","browser_download_url":"$host/releases/download/v$tag/$name"}]}"""
+        }
+        fun check(vararg rows: String) = newerRelease("1.2.0", "linux-amd64.deb", rows.joinToString(",", "[", "]"))
+        assertNull(check(row("1.1.9", "linux-amd64.deb"), row("1.2.0", "linux-amd64.deb"),
+            row("5.0.0", "linux-amd64.deb", draft = true), row("6.0.0", "linux-amd64.deb", prerelease = true),
+            row("7.0.0", "windows-x64.msi"), row("8.0.0", "linux-amd64.deb", host = "https://example.test")))
+        assertEquals("1.10.0", check(row("1.1.0", "apk"), row("1.10.0", "linux-amd64.deb"),
+            row("1.2.1", "linux-amd64.deb"), "null", "{}"))
+    }
+
+    @Test fun browserFallbackDoesNotElectMenuModeAutomatically() {
+        val dispatched = androidx.compose.runtime.mutableStateOf(false)
+        val enrolled = androidx.compose.runtime.mutableStateOf(false)
+        var actions = 0
+        compose.setContent {
+            WebEntry(null, null, null, true, dispatched.value, "1.2.1",
+                canEnter = dispatched.value && enrolled.value,
+                onWeb = {}, onBrowser = {}, onEnter = { actions++ })
+        }
+        val entry = compose.onNodeWithText("Enter menu mode")
+        entry.assertIsNotEnabled()
+        compose.runOnIdle { enrolled.value = true }
+        entry.assertIsNotEnabled()
+        compose.runOnIdle { dispatched.value = true }
+        entry.assertIsEnabled()
+        compose.runOnIdle { assertEquals(0, actions) }
+        entry.performClick()
+        compose.runOnIdle { assertEquals(1, actions) }
     }
 
     @get:Rule val folder = org.junit.rules.TemporaryFolder()

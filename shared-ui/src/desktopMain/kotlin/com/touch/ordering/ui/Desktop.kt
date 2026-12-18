@@ -8,6 +8,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyShortcut
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.*
@@ -25,26 +27,43 @@ import kotlinx.serialization.json.*
 private val windows = System.getProperty("os.name").startsWith("Windows")
 private val linux = System.getProperty("os.name").startsWith("Linux")
 
-internal fun newerRelease(installed: String, suffix: String, response: String): String? {
-    val row = Json.parseToJsonElement(response).jsonObject
-    if (row["draft"] != JsonPrimitive(false) || row["prerelease"] != JsonPrimitive(false)) return null
-    val tag = row.getValue("tag_name").jsonPrimitive.content
-    if (!tag.matches(Regex("v[0-9]{1,5}(\\.[0-9]{1,5}){2}"))) return null
-    val version = tag.drop(1)
-    val difference = installed.split('.').zip(version.split('.')).firstOrNull { (a,b) -> a.toInt() != b.toInt() }
-        ?: return null
-    if (difference.first.toInt() > difference.second.toInt()) return null
-    return version.takeIf {
-        row.getValue("assets").jsonArray.any { asset ->
-            asset.jsonObject["name"] == JsonPrimitive("E-Menu-$version-$suffix") &&
-                asset.jsonObject["state"] == JsonPrimitive("uploaded")
+private data class DesktopVersion(val major: Int, val minor: Int, val patch: Int) : Comparable<DesktopVersion> {
+    override fun compareTo(other: DesktopVersion) = compareValuesBy(this, other,
+        DesktopVersion::major, DesktopVersion::minor, DesktopVersion::patch)
+
+    companion object {
+        fun parse(text: String): DesktopVersion? {
+            if (!text.matches(Regex("[0-9]{1,5}(\\.[0-9]{1,5}){2}"))) return null
+            val (major, minor, patch) = text.split('.').map(String::toInt)
+            return DesktopVersion(major, minor, patch)
         }
     }
 }
 
+internal fun newerRelease(installed: String, suffix: String, response: String): String? {
+    if (suffix !in setOf("linux-amd64.deb", "windows-x64.msi")) return null
+    val current = DesktopVersion.parse(installed) ?: return null
+    val rows = runCatching { Json.parseToJsonElement(response) as? JsonArray }.getOrNull() ?: return null
+    return rows.mapNotNull { item ->
+        val row = item as? JsonObject ?: return@mapNotNull null
+        if (row["draft"] != JsonPrimitive(false) || row["prerelease"] != JsonPrimitive(false)) return@mapNotNull null
+        val tag = row.readText("tag_name")?.takeIf { it.startsWith("v") } ?: return@mapNotNull null
+        val text = tag.drop(1)
+        val version = DesktopVersion.parse(text)?.takeIf { it > current } ?: return@mapNotNull null
+        val name = "E-Menu-$text-$suffix"
+        val download = "https://github.com/Liliwqt/E-Menu/releases/download/$tag/$name"
+        val assets = row["assets"] as? JsonArray ?: return@mapNotNull null
+        if (assets.none { it is JsonObject && it.readText("name") == name &&
+                it.readText("state") == "uploaded" && it.readText("browser_download_url") == download }) {
+            return@mapNotNull null
+        }
+        version to text
+    }.maxByOrNull { it.first }?.second
+}
+
 private suspend fun updateMessage(version: String) = withContext(Dispatchers.IO) {
     try {
-        val request = HttpRequest.newBuilder(URI("https://api.github.com/repos/Liliwqt/E-Menu/releases/latest"))
+        val request = HttpRequest.newBuilder(URI("https://api.github.com/repos/Liliwqt/E-Menu/releases?per_page=50"))
             .timeout(Duration.ofSeconds(10)).build()
         val response = HttpClient.newHttpClient().sendAsync(request, HttpResponse.BodyHandlers.ofString())
             .get(12, java.util.concurrent.TimeUnit.SECONDS)
@@ -54,6 +73,19 @@ private suspend fun updateMessage(version: String) = withContext(Dispatchers.IO)
         if (next == null) "No newer installer found for this computer."
         else "Version $next is available. Finish any open order, then use Get the app at touch-menu-web.online to update."
     } catch (_: Exception) { "Couldn’t check for updates. Check your connection and try again." }
+}
+
+private val PORTAL_REQUEST_ID = Regex("[a-zA-Z0-9_-]{24}")
+
+private data class PortalApproval(val id: String, val authorization: MenuAuthorization, val rechecked: Boolean) {
+    fun matches(event: JsonObject) = id == event.readText("requestId") &&
+        authorization.branch.companyId == event.readText("company") &&
+        authorization.branch.branchId == event.readText("branch")
+}
+
+private fun portalFailure(problem: String?) = when (problem) {
+    "sandbox", "renderer" -> "The isolated web renderer could not start safely. Retry the embedded app. Menu mode is unavailable."
+    else -> "Couldn’t open the embedded portal. Try again or open the web app in your browser."
 }
 
 fun main(args: Array<String>) {
@@ -122,48 +154,75 @@ fun main(args: Array<String>) {
             var embedded: DesktopPortalProcess? = null
             try {
                 if (local) println("Opening the embedded loopback portal worker")
-                val window = withContext(Dispatchers.IO) { DesktopPortalProcess.open(root.resolve("portal"), fixturePort) }
+                val window = withContext(Dispatchers.IO) { DesktopPortalProcess.open(fixturePort) }
                 if (local) println("Embedded loopback portal worker started")
                 embedded = window
                 portal = window
                 window.tell("uid", active.deviceId)
-                var visible = false
+                val opening = withTimeoutOrNull(15_000) { window.read() }
+                if (opening?.readText("action") != "visible") {
+                    portalProblem = portalFailure(opening?.readText("problem"))
+                    return@LaunchedEffect
+                }
+                if (local) println("Embedded loopback portal window visible")
+                var approval: PortalApproval? = null
                 while (true) {
                     val event = window.read() ?: break
                     when (event.readText("action")) {
-                        "visible" -> {
-                            visible = true
-                            if (local) println("Embedded loopback portal window visible")
-                        }
                         "unavailable" -> {
-                            if (local) println("Embedded loopback portal engine unavailable")
+                            portalProblem = portalFailure(event.readText("problem"))
                             break
                         }
                         "closed" -> {
-                            if (visible) exitApplication()
-                            break
+                            exitApplication()
+                            return@LaunchedEffect
                         }
                         "records" -> if (!local) {
                             val branch = event.readText("branch").orEmpty()
                             if (branch.matches(RECORD_BRANCH)) openSystemPortal(policy.home.resolve("/subscription/$branch"))
                         }
-                        "enter" -> {
-                            val requested = DeviceBranch(event.readText("company").orEmpty(), event.readText("branch").orEmpty())
-                            if (!requested.valid()) continue
-                            val approval = active.authorizeMenu(requested)
-                            if (approval != null && approval == active.menuAuthorization && window.isAlive) {
-                                selectedMenu = approval
+                        "request" -> {
+                            val id = event.readText("requestId").orEmpty()
+                            val branch = DeviceBranch(event.readText("company").orEmpty(), event.readText("branch").orEmpty())
+                            if (!id.matches(PORTAL_REQUEST_ID) || !branch.valid() || approval != null) {
+                                window.tell("declined", requestId = id)
+                                continue
+                            }
+                            val verified = active.authorizeMenu(branch)
+                            if (verified == null || verified != active.menuAuthorization || !window.isAlive) {
+                                window.tell("declined", requestId = id)
+                                continue
+                            }
+                            approval = PortalApproval(id, verified, false)
+                            window.tell("confirm", requestId = id)
+                        }
+                        "approved" -> {
+                            val previous = approval?.takeIf { it.matches(event) && !it.rechecked } ?: continue
+                            // The web request and the native click are not credentials. Recheck the
+                            // same active enrollment and reject even a generation change in between.
+                            val renewed = active.authorizeMenu(previous.authorization.branch)
+                            if (renewed != previous.authorization || renewed != active.menuAuthorization || !window.isAlive) {
+                                approval = null
+                                window.tell("declined", requestId = previous.id)
+                                continue
+                            }
+                            approval = previous.copy(rechecked = true)
+                            window.tell("verified-approval", requestId = previous.id)
+                        }
+                        "cancelled" -> if (approval?.matches(event) == true) approval = null
+                        "ready-to-enter" -> {
+                            val confirmed = approval?.takeIf { it.matches(event) && it.rechecked } ?: continue
+                            if (confirmed.authorization == active.menuAuthorization && window.isAlive) {
+                                selectedMenu = confirmed.authorization
                                 break
                             }
-                            window.tell("declined")
+                            approval = null
+                            window.tell("declined", requestId = confirmed.id)
                         }
+                        else -> error("Unexpected portal worker response")
                     }
                 }
-                if (selectedMenu == null && !visible) {
-                    portalProblem = "Couldn’t open the embedded portal. Try again or open the web app in your browser."
-                } else if (selectedMenu == null && window.isAlive.not()) {
-                    portalProblem = "The embedded portal stopped. Open it again before entering menu mode."
-                }
+                if (selectedMenu == null && portalProblem == null) portalProblem = portalFailure(null)
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 if (local) println("Embedded loopback launcher failure: ${e.javaClass.simpleName}")
@@ -189,7 +248,9 @@ fun main(args: Array<String>) {
         ) {
             window.minimumSize = Dimension(360, 480)
             if (!local || menuVisible) MenuBar {
-                if (menuVisible) Menu("View") { Item("Return to web app", onClick = ::returnToPortal) }
+                if (menuVisible) Menu("View") {
+                    Item("Return to web app", shortcut = KeyShortcut(Key.B, ctrl = true, shift = true), onClick = ::returnToPortal)
+                }
                 if (!local) Menu("Help") {
                     Item("Check for updates…", enabled = updates == null) {
                         updates = "Checking for updates…"
@@ -236,7 +297,7 @@ fun main(args: Array<String>) {
 }
 
 @Composable
-private fun WebEntry(
+internal fun WebEntry(
     status: String?, uid: String?, error: String?, useBrowser: Boolean, browserDispatched: Boolean,
     version: String, canEnter: Boolean, onWeb: () -> Unit, onBrowser: () -> Unit, onEnter: () -> Unit
 ) {

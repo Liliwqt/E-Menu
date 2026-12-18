@@ -7,7 +7,9 @@ import java.io.Closeable
 import java.net.URI
 import java.nio.file.Path
 import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.runInterruptible
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -15,7 +17,22 @@ import kotlinx.serialization.json.put
 internal class DesktopPortalProcess private constructor(private val child: Process) : Closeable {
     private val input: BufferedReader = child.inputStream.bufferedReader()
     private val output: BufferedWriter = child.outputStream.bufferedWriter()
+    private val events = Channel<String>(16)
     val isAlive: Boolean get() = child.isAlive
+
+    init {
+        // A blocking process pipe must not defeat the startup timeout in the Swing coroutine.
+        thread(name = "e-menu-portal-output", isDaemon = true) {
+            try {
+                input.lineSequence().forEach {
+                    if (!events.trySend(it).isSuccess) throw IllegalStateException("Portal output overflow")
+                }
+                events.close()
+            } catch (e: Exception) {
+                events.close(e)
+            }
+        }
+    }
 
     private fun write(value: String) {
         output.write(value)
@@ -23,26 +40,33 @@ internal class DesktopPortalProcess private constructor(private val child: Proce
         output.flush()
     }
 
-    fun tell(action: String, uid: String? = null) {
+    fun tell(action: String, uid: String? = null, requestId: String? = null) {
         runCatching {
             write(buildJsonObject {
                 put("action", action)
                 if (uid != null) put("uid", uid)
+                if (requestId != null) put("requestId", requestId)
             }.toString())
         }
     }
 
-    suspend fun read() = runInterruptible(Dispatchers.IO) { input.readLine()?.let(::readPortalMessage) }
+    suspend fun read(): kotlinx.serialization.json.JsonObject? {
+        val event = events.receiveCatching()
+        event.exceptionOrNull()?.let { throw it }
+        val line = event.getOrNull() ?: return null
+        return readPortalMessage(line) ?: error("Invalid portal response")
+    }
 
     override fun close() {
         tell("close")
         runCatching { output.close() }
         if (!child.waitFor(2, TimeUnit.SECONDS)) child.destroyForcibly()
+        events.close()
         runCatching { input.close() }
     }
 
     companion object {
-        fun open(profile: Path, fixturePort: Int?): DesktopPortalProcess {
+        fun open(fixturePort: Int?): DesktopPortalProcess {
             val executable = System.getProperty("jpackage.app-path")?.let { Path.of(it) }
                 ?: Path.of(ProcessHandle.current().info().command().orElseThrow())
             val base = when (executable.fileName.toString()) {
@@ -61,7 +85,6 @@ internal class DesktopPortalProcess private constructor(private val child: Proce
             val connection = DesktopPortalProcess(child)
             try {
                 connection.write(buildJsonObject {
-                    put("profile", profile.toAbsolutePath().toString())
                     fixturePort?.let { put("fixturePort", it) }
                 }.toString())
                 return connection

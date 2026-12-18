@@ -64,11 +64,12 @@ def window_titles():
                                     '(Get-Process).MainWindowTitle'], encoding='utf8', errors='replace')
 
 
-def gtk_enter_key():
-    """Send a real keyboard event only to the fixture's GTK window on the isolated X display."""
-    match = re.search(r'^\s*(0x[0-9a-f]+) "E-Menu \[LOCAL\] - Web app"', window_titles(), re.MULTILINE)
+def linux_key(title, key=0xFF0D, modifiers=()):
+    """Send a real keyboard event only to the named local fixture window."""
+    label = re.escape(f'E-Menu [LOCAL] - {title}')
+    match = re.search(r'^\s*(0x[0-9a-f]+) "' + label + r'"', window_titles(), re.MULTILINE)
     if not match:
-        raise RuntimeError('Could not find the local portal window')
+        raise RuntimeError(f'Could not find local fixture window: {title}')
     x11, xtest = ctypes.CDLL('libX11.so.6'), ctypes.CDLL('libXtst.so.6')
     ptr, word, integer = ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int
     x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
@@ -84,26 +85,18 @@ def gtk_enter_key():
         raise RuntimeError('Local X display is unavailable')
     try:
         x11.XSetInputFocus(display, int(match.group(1), 16), 2, 0)
-        key = x11.XKeysymToKeycode(display, 0xFF0D)  # Return
+        keys = [x11.XKeysymToKeycode(display, symbol) for symbol in (*modifiers, key)]
         x11.XSync(display, 0)
-        if not xtest.XTestFakeKeyEvent(display, key, 1, 0) or not xtest.XTestFakeKeyEvent(display, key, 0, 0):
-            raise RuntimeError('Failed to send local Enter key')
+        for code in keys:
+            if not code or not xtest.XTestFakeKeyEvent(display, code, 1, 0):
+                raise RuntimeError('Failed to send local key press')
+        for code in reversed(keys):
+            if not xtest.XTestFakeKeyEvent(display, code, 0, 0):
+                raise RuntimeError('Failed to send local key release')
         x11.XSync(display, 0)
     finally:
         x11.XCloseDisplay(display)
 
-
-def windows_enter_key(pid):
-    """Activate only the installed local fixture window; the standard menu button is second."""
-    command = f"""
-    $process = Get-Process -Id {int(pid)} -ErrorAction Stop
-    if ($process.MainWindowTitle -ne 'E-Menu [LOCAL] - Web app') {{ exit 2 }}
-    $shell = New-Object -ComObject WScript.Shell
-    if (-not $shell.AppActivate($process.Id)) {{ exit 3 }}
-    Start-Sleep -Milliseconds 250
-    $shell.SendKeys('{{TAB}}{{TAB}}{{ENTER}}')
-    """
-    subprocess.run(['powershell', '-NoProfile', '-NonInteractive', '-Command', command], check=True)
 
 
 class PortalFixture:
@@ -120,32 +113,74 @@ class PortalFixture:
                     self.send_header('Content-Type', 'text/html; charset=utf-8')
                     self.send_header('Cache-Control', 'no-store')
                     self.end_headers()
-                    self.wfile.write(b"""<!doctype html><html><body>
-                      <button id="enter" aria-label="Enter device mode" autofocus>Enter device mode</button>
+                    with fixture.lock:
+                        wrong_first = 'wrong-branch' not in fixture.events
+                    page = """<!doctype html><html><body>
+                      <button id="sign-in" autofocus>Sign in (local test)</button>
+                      <button id="choose" hidden aria-label="Enter device mode">Enter device mode</button>
+                      <section aria-labelledby="kr-title" id="register" hidden>
+                        <h2 id="kr-title">Register this device (local test)</h2>
+                        <form><button type="submit" id="submit">Register &amp; enter device</button></form>
+                      </section>
                       <script>
                       const bridge = window.AndroidKiosk;
-                      fetch('/proof/' + (bridge ? 'embedded' : 'external'));
+                      const note = (event) => fetch('/proof/' + event);
+                      note(bridge ? 'embedded' : 'external');
                       if (bridge) {
-                        history.replaceState(null, '', '/home/main-branch');
-                        const enter = document.getElementById('enter');
-                        let clicks = 0;
-                        enter.addEventListener('click', () => {
-                          const first = clicks++ === 0;
-                          fetch('/proof/' + (first ? 'wrong-branch' : 'right-branch'));
-                          bridge.enterKioskMode('company-demo', first ? 'branch-other' : 'branch-test');
+                        note(document.cookie.includes('staff_fixture=1') ||
+                            localStorage.getItem('staff-fixture') ? 'retained-staff-session' : 'signed-out');
+                        note(window.webkit?.messageHandlers?.emenu ? 'page-handler-visible' : 'page-handler-hidden');
+                        const signIn = document.getElementById('sign-in');
+                        const choose = document.getElementById('choose');
+                        const register = document.getElementById('register');
+                        let wrong = WRONG_FIRST;
+                        signIn.addEventListener('click', () => {
+                          document.cookie = 'staff_fixture=1; Path=/; SameSite=Lax';
+                          localStorage.setItem('staff-fixture', '1');
+                          history.replaceState(null, '', '/home/main-branch');
+                          signIn.hidden = true;
+                          choose.hidden = false;
+                          choose.focus();
+                          note(document.cookie.includes('staff_fixture=1') &&
+                              localStorage.getItem('staff-fixture') === '1' ? 'signed-in-fixture' : 'storage-failed');
+                          // There must be no handoff from this routine page event.
+                          bridge.enterKioskMode('company-demo', 'branch-test');
                         });
-                        bridge.enterKioskMode('company-demo', 'branch-test');
-                        setInterval(() => {
-                          if (bridge.getDeviceUid()) fetch('/proof/uid');
-                        }, 200);
-                        enter.focus();
+                        choose.addEventListener('click', () => {
+                          choose.hidden = true;
+                          register.hidden = false;
+                          document.getElementById('submit').focus();
+                          note('registration-form');
+                        });
+                        register.querySelector('form').addEventListener('submit', (event) => {
+                          event.preventDefault();
+                          const branch = wrong ? 'branch-other' : 'branch-test';
+                          note(wrong ? 'wrong-branch' : 'right-branch');
+                          wrong = false;
+                          register.hidden = true;
+                          choose.hidden = false;
+                          choose.focus();
+                          bridge.enterKioskMode('company-demo', branch);
+                        });
+                        const timer = setInterval(() => {
+                          const uid = bridge.getDeviceUid();
+                          if (uid) {
+                            clearInterval(timer);
+                            note('uid/' + encodeURIComponent(uid));
+                          }
+                        }, 100);
                       }
                       </script>
-                      </body></html>""")
+                      </body></html>""".replace('WRONG_FIRST', str(wrong_first).lower())
+                    self.wfile.write(page.encode())
                     return
-                if self.path in ('/proof/embedded', '/proof/external', '/proof/uid', '/proof/wrong-branch', '/proof/right-branch'):
+                event = self.path.removeprefix('/proof/')
+                known = ('embedded', 'external', 'signed-out', 'retained-staff-session', 'signed-in-fixture',
+                         'storage-failed', 'page-handler-visible', 'page-handler-hidden', 'registration-form',
+                         'wrong-branch', 'right-branch')
+                if self.path.startswith('/proof/') and (event in known or re.fullmatch(r'uid/[A-Za-z0-9_-]{1,128}', event)):
                     with fixture.lock:
-                        fixture.events.append(self.path.removeprefix('/proof/'))
+                        fixture.events.append(event)
                     self.send_response(204)
                     self.end_headers()
                     return
@@ -205,6 +240,32 @@ def verify():
                 raise RuntimeError(message)
             time.sleep(0.2)
 
+    def check_sign_in_fixture(portal, marker, uid):
+        wait_for(lambda: portal.seen('embedded', marker), 'Portal did not have its bridge at document start')
+        wait_for(lambda: portal.seen('signed-out', marker), 'Embedded portal was not signed out')
+        wait_for(lambda: portal.seen(f'uid/{uid}', marker), 'Embedded portal did not receive the same isolated Device ID')
+        if portal.seen('retained-staff-session', marker) or portal.seen('page-handler-visible', marker):
+            raise RuntimeError('WebView retained staff state or exposed its native handler to the page')
+        linux_key('Web app')
+        wait_for(lambda: portal.seen('signed-in-fixture', marker), 'Disposable portal sign-in/storage fixture failed')
+        if 'E-Menu [LOCAL] - Confirm menu mode' in window_titles() or 'E-Menu [LOCAL] - Menu' in window_titles():
+            raise RuntimeError('Sign-in alone initiated menu entry')
+
+    def portal_request(portal, branch_event):
+        marker = portal.checkpoint()
+        linux_key('Web app')
+        wait_for(lambda: portal.seen('registration-form', marker), 'Portal registration form did not open')
+        linux_key('Web app')
+        wait_for(lambda: portal.seen(branch_event, marker), 'Portal did not receive the genuine form submission')
+
+    def enter_from_portal(portal):
+        portal_request(portal, 'right-branch')
+        await_window('Confirm menu mode')
+        if 'E-Menu [LOCAL] - Menu' in window_titles():
+            raise RuntimeError('Portal request switched to menu before native confirmation')
+        linux_key('Confirm menu mode', ord('e'), (0xFFE9,))   # Alt+E: native accept mnemonic.
+        await_window('Menu')
+
     before = accounts()
     with tempfile.TemporaryDirectory(prefix='e-menu-smoke-') as profile, PortalFixture() as portal:
         for launch in (1, 2):
@@ -213,7 +274,8 @@ def verify():
                                     env=dict(os.environ, EMENU_TEST_PROFILE=profile,
                                              EMENU_TEST_PORTAL_PORT=str(portal.server.server_port)))
             try:
-                await_window('Web app')
+                if not WINDOWS:
+                    await_window('Web app')
                 wait_for(lambda: len(accounts() - before) == 1, 'Anonymous device identity was not created')
                 current = accounts() - before
                 if launch == 2 and current != first:
@@ -223,11 +285,10 @@ def verify():
                 if WINDOWS:
                     wait_for(lambda: portal.seen('external', marker), 'Default browser did not open the local portal first')
                 else:
-                    wait_for(lambda: portal.seen('embedded', marker), 'Portal did not load with its document-start bridge')
-                    wait_for(lambda: portal.seen('uid', marker), 'Embedded portal did not receive the isolated device ID')
+                    check_sign_in_fixture(portal, marker, uid)
                 if 'E-Menu [LOCAL] - Menu' in window_titles():
                     raise RuntimeError('Launcher entered native mode without a deliberate request')
-                print(f'Installed launcher opened web first and preserved device identity on launch {launch}', flush=True)
+                print(f'Installed launcher opened web first and preserved Device ID on launch {launch}', flush=True)
                 if launch == 1:
                     seed('company-demo/branches/branch-test', {
                         'kiosks': {uid: {'isActive': True}},
@@ -235,29 +296,52 @@ def verify():
                     })
                     seed(f'kioskEnrollments/{uid}', {'companyId': 'company-demo', 'branchId': 'branch-test', 'isActive': True})
                 else:
-                    # Enrollment is already active, but only a deliberate action may open menu mode.
-                    time.sleep(5)
-                    await_window('Web app')
-                    if 'E-Menu [LOCAL] - Menu' in window_titles():
-                        raise RuntimeError('An enrolled launcher opened native mode without an action')
                     if WINDOWS:
-                        windows_enter_key(proc.pid)
+                        # The installed Server smoke is browser-first + identity, not a client certification.
+                        # The Compose and desktop emulator suite exercise menu entry and revocation without OS key injection.
+                        seed(f'kioskEnrollments/{uid}/isActive', False)
+                        print('Windows Server installer opened the browser twice without automatic menu entry', flush=True)
                     else:
-                        gtk_enter_key()
-                        wait_for(lambda: portal.seen('wrong-branch', marker), 'Fixture did not receive the first real action')
+                        portal_request(portal, 'wrong-branch')
                         time.sleep(2)
+                        if 'E-Menu [LOCAL] - Confirm menu mode' in window_titles() or 'E-Menu [LOCAL] - Menu' in window_titles():
+                            raise RuntimeError('An unrelated branch got a native menu confirmation')
+                        portal_request(portal, 'right-branch')
+                        await_window('Confirm menu mode')
                         if 'E-Menu [LOCAL] - Menu' in window_titles():
-                            raise RuntimeError('Portal entered an unrelated branch')
-                        gtk_enter_key()
-                        wait_for(lambda: portal.seen('right-branch', marker), 'Fixture did not receive the second real action')
-                    await_window('Menu')
-                    before_revoke = portal.checkpoint()
-                    seed(f'kioskEnrollments/{uid}/isActive', False)
-                    await_window('Web app')
-                    if not WINDOWS:
-                        wait_for(lambda: portal.seen('embedded', before_revoke),
-                                 'Revocation did not return to the embedded portal')
-                    print('Installed launcher required an explicit action and respected enrollment and revocation', flush=True)
+                            raise RuntimeError('Portal skipped native approval')
+                        linux_key('Confirm menu mode', 0xFF1B)  # Escape: decline the actual native dialog.
+                        wait_for(lambda: 'E-Menu [LOCAL] - Confirm menu mode' not in window_titles(),
+                                 'Native decline did not close the confirmation')
+                        if 'E-Menu [LOCAL] - Menu' in window_titles():
+                            raise RuntimeError('Declining still allowed menu mode')
+
+                        # Simulate a legitimate manager revocation after the prompt was displayed.
+                        # An earlier positive enrollment check cannot authorize the final transition.
+                        portal_request(portal, 'right-branch')
+                        await_window('Confirm menu mode')
+                        seed(f'kioskEnrollments/{uid}/isActive', False)
+                        linux_key('Confirm menu mode', ord('e'), (0xFFE9,))
+                        wait_for(lambda: 'E-Menu [LOCAL] - Confirm menu mode' not in window_titles(),
+                                 'Native confirmation did not close')
+                        time.sleep(3)
+                        if 'E-Menu [LOCAL] - Menu' in window_titles():
+                            raise RuntimeError('Approval did not recheck authorization after revocation')
+                        seed(f'kioskEnrollments/{uid}/isActive', True)
+                        enter_from_portal(portal)
+
+                        returned = portal.checkpoint()
+                        linux_key('Menu', ord('b'), (0xFFE3, 0xFFE1))  # Ctrl+Shift+B: Return to web app.
+                        await_window('Web app')
+                        check_sign_in_fixture(portal, returned, uid)
+                        enter_from_portal(portal)
+
+                        before_revoke = portal.checkpoint()
+                        seed(f'kioskEnrollments/{uid}/isActive', False)
+                        await_window('Web app')
+                        wait_for(lambda: portal.seen('signed-out', before_revoke) and portal.seen(f'uid/{uid}', before_revoke),
+                                 'Revocation did not return to a signed-out portal with the same Device ID')
+                        print('Installed Ubuntu enforced approval and revocation and reopened with no staff session', flush=True)
             finally:
                 if proc.poll() is None:
                     proc.terminate()

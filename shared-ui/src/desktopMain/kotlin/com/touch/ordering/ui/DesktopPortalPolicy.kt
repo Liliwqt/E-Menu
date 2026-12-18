@@ -18,7 +18,7 @@ internal class DesktopPortalPolicy private constructor(val home: URI, private va
         val uri = checked(target) ?: return false
         if (isPortal(uri)) return true
         return !local && uri.scheme == "https" && uri.port in listOf(-1, 443) &&
-            uri.host.lowercase() in AUTH_HOSTS
+            uri.host.lowercase() in AUTH_HOSTS && uri.rawPath in AUTH_HELPERS
     }
 
     fun isBridgeOrigin(target: String): Boolean = checked(target)?.let(::isPortal) == true
@@ -39,10 +39,10 @@ internal class DesktopPortalPolicy private constructor(val home: URI, private va
         }
 
         private val AUTH_HOSTS = setOf(
-            "device-streaming-ded679cd.web.app", "device-streaming-ded679cd.firebaseapp.com",
-            "identitytoolkit.googleapis.com", "securetoken.googleapis.com",
-            "firebasestorage.googleapis.com", "storage.googleapis.com", "www.googleapis.com"
+            "device-streaming-ded679cd.web.app", "device-streaming-ded679cd.firebaseapp.com"
         )
+        // Top-level/iframe navigation is restricted; Firebase fetches and other subresources are separate.
+        private val AUTH_HELPERS = setOf("/__/auth/handler", "/__/auth/iframe", "/__/auth/action")
         private val WORKSPACE_PATH = Regex(
             "/(home|analytics|inventory|orders|menu|reports|analytics-history|devices|team|subscription|manual-qr|payments)/[a-z0-9][a-z0-9-]{0,119}/?"
         )

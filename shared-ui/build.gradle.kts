@@ -48,7 +48,7 @@ kotlin {
 
 // The same public client configuration used by the portal. No server credentials.
 val webKey = providers.environmentVariable("EMENU_FIREBASE_WEB_KEY").orElse("")
-val desktopVersion = "1.2.0"
+val desktopVersion = "1.2.1"
 val clientConfig = tasks.register("desktopClientConfig") {
     inputs.property("webKey", webKey)
     inputs.property("version", desktopVersion)
