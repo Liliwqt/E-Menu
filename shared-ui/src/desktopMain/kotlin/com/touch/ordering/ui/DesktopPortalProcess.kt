@@ -24,8 +24,10 @@ internal class DesktopPortalProcess private constructor(private val child: Proce
         // A blocking process pipe must not defeat the startup timeout in the Swing coroutine.
         thread(name = "e-menu-portal-output", isDaemon = true) {
             try {
-                input.lineSequence().forEach {
-                    if (!events.trySend(it).isSuccess) throw IllegalStateException("Portal output overflow")
+                input.use { reader ->
+                    reader.lineSequence().forEach {
+                        if (!events.trySend(it).isSuccess) throw IllegalStateException("Portal output overflow")
+                    }
                 }
                 events.close()
             } catch (e: Exception) {
@@ -62,7 +64,8 @@ internal class DesktopPortalProcess private constructor(private val child: Proce
         runCatching { output.close() }
         if (!child.waitFor(2, TimeUnit.SECONDS)) child.destroyForcibly()
         events.close()
-        runCatching { input.close() }
+        // The reader owns the stdout pipe. Closing it here could wait on its blocking read
+        // if a WebKit descendant still held the descriptor after the portal worker stopped.
     }
 
     companion object {
@@ -101,4 +104,19 @@ internal suspend fun openSystemPortal(uri: URI): Boolean = runInterruptible(Disp
         check(Desktop.isDesktopSupported())
         Desktop.getDesktop().apply { check(isSupported(Desktop.Action.BROWSE)) }.browse(uri)
     }.isSuccess
+}
+
+
+/** Use Ubuntu's normal URL association; no shell, no custom protocol, and no second dispatcher. */
+internal suspend fun openLinuxFallbackPortal(uri: URI): Boolean = runInterruptible(Dispatchers.IO) {
+    runCatching {
+        check(uri.scheme == "https" || (uri.scheme == "http" && uri.host == "127.0.0.1"))
+        val opener = ProcessBuilder("/usr/bin/xdg-open", uri.toASCIIString())
+            .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+            .redirectError(ProcessBuilder.Redirect.DISCARD)
+            .start()
+        // Some default browsers stay in the foreground. A still-running opener has already
+        // accepted the request; do not launch it a second time through another dispatcher.
+        !opener.waitFor(8, TimeUnit.SECONDS) || opener.exitValue() == 0
+    }.getOrDefault(false)
 }

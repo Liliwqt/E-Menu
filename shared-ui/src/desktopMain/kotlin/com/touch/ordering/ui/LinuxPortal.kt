@@ -186,6 +186,10 @@ private class LinuxPortal(
     private lateinit var status: Pointer
     private var confirmation: Pointer? = null
     private var failedRenderer = false
+    private var loadGeneration = 0L
+    private var initialLoadFinished = false
+    private var initialLoadFailed = false
+    private var portalReady = false
     private var uid = ""
 
     private fun connect(target: Pointer, signal: String, callback: Callback) {
@@ -258,8 +262,17 @@ private class LinuxPortal(
             if (consent.pending != null && !consent.isCurrent(location())) cancelConsent()
         })
         connect(browser, "load-changed", LoadSignal { _, event, _ ->
-            if (event == DOCUMENT_LOADING) cancelConsent()
-            if (event == DOCUMENT_FINISHED) publishUid()
+            if (event == DOCUMENT_LOADING) {
+                cancelConsent()
+                loadGeneration++
+                initialLoadFinished = false
+                initialLoadFailed = false
+            }
+            if (event == DOCUMENT_FINISHED) {
+                initialLoadFinished = !initialLoadFailed
+                publishUid()
+                confirmRenderedPortal()
+            }
         })
         connect(browser, "web-process-terminated", LoadSignal { _, _, _ ->
             failedRenderer = true
@@ -267,6 +280,7 @@ private class LinuxPortal(
             gtk.gtk_main_quit()
         })
         connect(browser, "load-failed", FailureSignal { _, _, _, _, _ ->
+            initialLoadFailed = true
             gtk.gtk_label_set_text(status, "Could not load this page. Retry to return to the portal.")
             0
         })
@@ -322,13 +336,33 @@ private class LinuxPortal(
         gtk.gtk_widget_show_all(window)
         gtk.gtk_window_present(window)
         gtk.gtk_widget_grab_focus(browser)
-        webkit.webkit_web_view_load_uri(browser, policy.home.toString())
         sendPortalEvent("visible")
+        webkit.webkit_web_view_load_uri(browser, policy.home.toString())
         gtk.gtk_main()
         if (!failedRenderer) sendPortalEvent("closed")
     }
 
     private fun location(): String = webkit.webkit_web_view_get_uri(browser).orEmpty()
+
+    private fun confirmRenderedPortal() {
+        // A frame can be visible before any renderer exists, and FINISHED also follows a failed
+        // load. Ask the isolated top frame of the successful navigation to acknowledge execution.
+        if (portalReady || failedRenderer || initialLoadFailed || !initialLoadFinished ||
+            !policy.isBridgeOrigin(location())) return
+        val origin = JsonPrimitive(policy.origin)
+        val message = JsonPrimitive(buildJsonObject {
+            put("action", "renderer-ready")
+            put("generation", loadGeneration.toString())
+        }.toString())
+        val code = """
+            if (window === window.top && location.origin === $origin) {
+              window.webkit.messageHandlers.$PORTAL_CHANNEL.postMessage($message);
+            }
+        """.trimIndent()
+        webkit.webkit_web_view_evaluate_javascript(
+            browser, code, NativeLong(-1), PORTAL_WORLD, null, null, null, null
+        )
+    }
 
     private fun cancelConsent() {
         val dismissed = consent.invalidate()
@@ -395,12 +429,17 @@ private class LinuxPortal(
         val obj = try { readPortalMessage(raw.getString(0, "UTF-8")) } finally { glib.g_free(raw) } ?: return
         when (obj.readText("action")) {
             "ready" -> publishUid()
-            "request" -> {
+            "renderer-ready" -> if (!portalReady && !failedRenderer && !initialLoadFailed &&
+                initialLoadFinished && obj.readText("generation") == loadGeneration.toString()) {
+                portalReady = true
+                sendPortalEvent("ready")
+            }
+            "request" -> if (portalReady) {
                 val pending = consent.propose(target, obj.readText("company").orEmpty(),
                     obj.readText("branch").orEmpty()) ?: return
                 sendPortalEvent("request", pending)
             }
-            "records" -> if (!local && consent.consumeLocalWebGesture(target)) {
+            "records" -> if (portalReady && !local && consent.consumeLocalWebGesture(target)) {
                 val branch = obj.readText("branch").orEmpty()
                 if (branch.matches(RECORD_BRANCH)) sendPortalEvent("records", recordBranch = branch)
             }
@@ -455,7 +494,10 @@ private class LinuxPortal(
               if (window !== window.top || location.origin !== $origin) return;
               const handler = window.webkit.messageHandlers.$PORTAL_CHANNEL;
               document.addEventListener("e-menu-portal-request", (event) => {
-                if (typeof event.detail === "string" && event.detail.length <= 512) {
+                if (typeof event.detail !== "string" || event.detail.length > 512) return;
+                let message;
+                try { message = JSON.parse(event.detail); } catch { return; }
+                if (message?.action === "request" || message?.action === "records") {
                   handler.postMessage(event.detail);
                 }
               });

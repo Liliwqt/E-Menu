@@ -84,7 +84,8 @@ private data class PortalApproval(val id: String, val authorization: MenuAuthori
 }
 
 private fun portalFailure(problem: String?) = when (problem) {
-    "sandbox", "renderer" -> "The isolated web renderer could not start safely. Retry the embedded app. Menu mode is unavailable."
+    "sandbox", "renderer" -> "The isolated web renderer could not start safely. You can retry or open the web app in your browser. Menu mode is unavailable."
+    "startup-timeout" -> "The embedded web app didn’t finish opening. You can retry or open the web app in your browser. Menu mode is unavailable."
     else -> "Couldn’t open the embedded portal. Try again or open the web app in your browser."
 }
 
@@ -113,6 +114,7 @@ fun main(args: Array<String>) {
         var portalProblem by remember { mutableStateOf<String?>(null) }
         val useBrowser = !linux
         var browserDispatched by remember { mutableStateOf(false) }
+        val browserFallback = remember { PortalBrowserFallback() }
         var checkingEntry by remember { mutableStateOf(false) }
         var selectedMenu by remember { mutableStateOf<MenuAuthorization?>(null) }
         val scope = rememberCoroutineScope()
@@ -159,12 +161,18 @@ fun main(args: Array<String>) {
                 embedded = window
                 portal = window
                 window.tell("uid", active.deviceId)
-                val opening = withTimeoutOrNull(15_000) { window.read() }
-                if (opening?.readText("action") != "visible") {
-                    portalProblem = portalFailure(opening?.readText("problem"))
-                    return@LaunchedEffect
+                when (val opening = awaitPortalStartup(window::read)) {
+                    PortalStartup.Ready -> if (local) println("Embedded loopback portal page ready")
+                    PortalStartup.Closed -> {
+                        exitApplication()
+                        return@LaunchedEffect
+                    }
+                    is PortalStartup.Failed -> {
+                        if (local) println("Embedded loopback portal startup failed: ${opening.reason ?: "unavailable"}")
+                        portalProblem = portalFailure(opening.reason)
+                        return@LaunchedEffect
+                    }
                 }
-                if (local) println("Embedded loopback portal window visible")
                 var approval: PortalApproval? = null
                 while (true) {
                     val event = window.read() ?: break
@@ -265,10 +273,19 @@ fun main(args: Array<String>) {
                         status = active?.status, uid = active?.deviceId, error = error ?: portalProblem,
                         useBrowser = useBrowser, browserDispatched = browserDispatched, version = version,
                         canEnter = !linux && browserDispatched && currentAuthorization != null && !checkingEntry,
+                        fallbackBrowserState = browserFallback.state,
                         onWeb = ::returnToPortal,
                         onBrowser = { scope.launch {
-                            val opened = openSystemPortal(policy.home)
-                            if (opened) portalProblem = "The web app is open in your browser. Retry the embedded web app to enter menu mode."
+                            // The browser never receives a device ID, bridge, or native menu authorization.
+                            when (browserFallback.openOnce { openLinuxFallbackPortal(policy.home) }) {
+                                true -> if (portalProblem != null) {
+                                    portalProblem = "The web app is open in your browser. Menu mode needs the embedded web app."
+                                }
+                                false -> if (portalProblem != null) {
+                                    portalProblem = "Couldn’t open the default browser. Check your browser and try again."
+                                }
+                                null -> Unit
+                            }
                         } },
                         onEnter = {
                             if (!linux && browserDispatched && active != null && !checkingEntry) {
@@ -299,7 +316,8 @@ fun main(args: Array<String>) {
 @Composable
 internal fun WebEntry(
     status: String?, uid: String?, error: String?, useBrowser: Boolean, browserDispatched: Boolean,
-    version: String, canEnter: Boolean, onWeb: () -> Unit, onBrowser: () -> Unit, onEnter: () -> Unit
+    version: String, canEnter: Boolean, fallbackBrowserState: PortalBrowserState,
+    onWeb: () -> Unit, onBrowser: () -> Unit, onEnter: () -> Unit
 ) {
     Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), contentAlignment = Alignment.Center) {
         Column(Modifier.widthIn(max = 496.dp).padding(32.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -325,7 +343,13 @@ internal fun WebEntry(
                 Button(onClick = onEnter, enabled = canEnter) { Text("Enter menu mode") }
             } else if (error != null) {
                 Button(onClick = onWeb) { Text("Retry embedded web app") }
-                OutlinedButton(onClick = onBrowser) { Text("Open web app in browser instead") }
+                OutlinedButton(onClick = onBrowser, enabled = fallbackBrowserState == PortalBrowserState.Available) {
+                    Text(when (fallbackBrowserState) {
+                        PortalBrowserState.Available -> "Open web app in browser instead"
+                        PortalBrowserState.Opening -> "Opening web app in browser…"
+                        PortalBrowserState.Opened -> "Web app opened in browser"
+                    })
+                }
             }
         }
     }

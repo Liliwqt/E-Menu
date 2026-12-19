@@ -31,7 +31,7 @@ class DesktopOrderingTest {
         var actions = 0
         compose.setContent {
             WebEntry(null, null, null, true, dispatched.value, "1.2.1",
-                canEnter = dispatched.value && enrolled.value,
+                canEnter = dispatched.value && enrolled.value, fallbackBrowserState = PortalBrowserState.Available,
                 onWeb = {}, onBrowser = {}, onEnter = { actions++ })
         }
         val entry = compose.onNodeWithText("Enter menu mode")
@@ -43,6 +43,24 @@ class DesktopOrderingTest {
         compose.runOnIdle { assertEquals(0, actions) }
         entry.performClick()
         compose.runOnIdle { assertEquals(1, actions) }
+    }
+
+    @Test fun linuxPortalFailureOffersOneBrowserClickButNeverOffersMenuMode() {
+        val browserState = androidx.compose.runtime.mutableStateOf(PortalBrowserState.Available)
+        var openClicks = 0
+        compose.setContent {
+            WebEntry("Menu", "fixture-device", "The embedded web app didn’t finish opening.",
+                useBrowser = false, browserDispatched = false, version = "1.2.1", canEnter = false,
+                fallbackBrowserState = browserState.value, onWeb = {}, onBrowser = {
+                    openClicks++
+                    browserState.value = PortalBrowserState.Opened
+                }, onEnter = { fail("An external browser must not authorize Menu Mode") })
+        }
+        compose.onNodeWithText("Open web app in browser instead").assertIsEnabled().performClick()
+        compose.onNodeWithText("Web app opened in browser").assertIsNotEnabled()
+        compose.onNodeWithText("Enter menu mode").assertDoesNotExist()
+        compose.onNodeWithText("fixture-device").assertDoesNotExist()
+        compose.runOnIdle { assertEquals(1, openClicks) }
     }
 
     @get:Rule val folder = org.junit.rules.TemporaryFolder()
