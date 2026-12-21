@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import path from "node:path";
+import { createHash } from "node:crypto";
 import { after, before, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -15,11 +15,10 @@ const rules = fs.readFileSync(
   "utf8"
 );
 const enabledUid = process.env.KIOSK_UID_1 ?? "REPLACE_WITH_KIOSK_UID_1";
-const otherEnabledUid = process.env.KIOSK_UID_2 ?? "REPLACE_WITH_KIOSK_UID_2";
-const disabledUid = "disabled-kiosk";
 const companyId = "company-sugar-cafe";
 const branchId = "branch-sugar-cafe-nivel-hills";
 const otherBranchId = "branch-sugar-cafe-it-park";
+const branchPath = `${companyId}/branches/${branchId}`;
 const managerUid = "company-manager";
 const companyKioskUid = "company-kiosk";
 // Role-gating fixtures. `managerUid` above is the COMPANY owner (it sits in
@@ -38,6 +37,9 @@ beforeEach(async () => {
   await testEnv.withSecurityRulesDisabled(async (context) => {
     const db = context.database();
     await set(ref(db), {
+      accounts: Object.fromEntries([
+        [managerUid, "owner"], [branchManagerUid, "manager"], [staffUid, "staff"],
+      ].map(([uid, role]) => [uid, { uid, companyId, activeBranchId: branchId, role }])),
       billingEntitlements: {
         [companyId]: {
           [branchId]: {
@@ -71,6 +73,8 @@ beforeEach(async () => {
             email: "manager@example.com",
             companyId,
             companyRole: "owner",
+            role: "owner",
+            workspace: { companyId, branchId, onboardingComplete: true },
             branchIds: { [branchId]: true },
           },
           [branchManagerUid]: {
@@ -78,6 +82,8 @@ beforeEach(async () => {
             email: "bm@example.com",
             companyId,
             companyRole: "manager",
+            role: "manager",
+            workspace: { companyId, branchId, onboardingComplete: true },
             branchIds: { [branchId]: true },
           },
           [staffUid]: {
@@ -85,6 +91,8 @@ beforeEach(async () => {
             email: "staff@example.com",
             companyId,
             companyRole: "staff",
+            role: "staff",
+            workspace: { companyId, branchId, onboardingComplete: true },
             branchIds: { [branchId]: true },
           },
         },
@@ -106,6 +114,7 @@ beforeEach(async () => {
               [staffUid]: { uid: staffUid, role: "staff" },
             },
             kiosks: {},
+            appSettings: { backgroundTheme: "Light" },
             categories: { Drinks: { coffee: { name: "Coffee", price: 100 } } },
             inventory: { Drinks: { coffee: { sizes: { Medium: { stock: 5 } } } } },
             analytics: { summary: { totalOrders: 1, totalRevenue: 100 } },
@@ -164,44 +173,51 @@ test("company users can read only their company branches", async () => {
   await assertFails(get(ref(manager, "company-other/branches/other-branch/categories")));
 });
 
-test("branch owner can enroll a kiosk and only that kiosk can read enrollment", async () => {
-  const manager = testEnv.authenticatedContext(managerUid).database();
-  const kioskDb = kiosk(companyKioskUid);
-  const otherKioskDb = kiosk("company-other-kiosk");
-  const enrollment = {
-    kioskUid: companyKioskUid,
-    companyId,
-    branchId,
-    isActive: true,
+// Mirror writeDeviceEnrollment: both authoritative records change in one update.
+function enroll(db, uid, { branch = branchId, isActive = true, name } = {}) {
+  const row = `${companyId}/branches/${branch}/kiosks/${uid}`;
+  const pointer = `kioskEnrollments/${uid}`;
+  const timestamp = { ".sv": "timestamp" };
+  const changes = {
+    [`${row}/isActive`]: isActive,
+    [`${row}/lastActiveAt`]: timestamp,
+    [`${pointer}/companyId`]: companyId,
+    [`${pointer}/branchId`]: branch,
+    [`${pointer}/isActive`]: isActive,
+    [`${pointer}/updatedAt`]: timestamp,
   };
+  if (name !== undefined) {
+    changes[`${row}/kioskUid`] = uid;
+    changes[`${row}/name`] = name;
+    changes[`${row}/registeredAt`] = timestamp;
+  }
+  return update(ref(db), changes);
+}
 
-  // Full enrollment record lives under the company node.
-  await assertSucceeds(set(ref(manager, `${companyId}/kioskEnrollments/${companyKioskUid}`), {
-    ...enrollment,
-    name: "Nivel Hills Kiosk",
-    registeredAt: { ".sv": "timestamp" },
-    lastActiveAt: { ".sv": "timestamp" },
-    updatedAt: { ".sv": "timestamp" },
+test("a branch owner can enroll a kiosk and only that kiosk can read its pointer", async () => {
+  const owner = testEnv.authenticatedContext(managerUid).database();
+  const device = kiosk(companyKioskUid);
+  const other = kiosk("company-other-kiosk");
+  const path = `kioskEnrollments/${companyKioskUid}`;
+  const name = "Nivel Hills Kiosk";
+  await assertFails(set(ref(owner, `${companyId}/${path}`), {
+    kioskUid: companyKioskUid, companyId, branchId, isActive: true, name, registeredAt: 1,
   }));
-  await assertSucceeds(get(ref(kioskDb, `${companyId}/kioskEnrollments/${companyKioskUid}`)));
-  await assertFails(get(ref(otherKioskDb, `${companyId}/kioskEnrollments/${companyKioskUid}`)));
-
-  // Root index is a minimal pointer (companyId, branchId, isActive — no kioskUid/name).
-  await assertSucceeds(set(ref(manager, `kioskEnrollments/${companyKioskUid}`), {
-    companyId,
-    branchId,
-    isActive: true,
-    updatedAt: { ".sv": "timestamp" },
-  }));
-  await assertSucceeds(get(ref(kioskDb, `kioskEnrollments/${companyKioskUid}`)));
-  await assertFails(get(ref(otherKioskDb, `kioskEnrollments/${companyKioskUid}`)));
+  await assertSucceeds(enroll(owner, companyKioskUid, { name }));
+  const pointer = (await get(ref(device, path))).val();
+  assert.equal(pointer.companyId, companyId);
+  assert.equal(pointer.branchId, branchId);
+  assert.equal(pointer.isActive, true);
+  await assertFails(get(ref(other, path)));
+  await assertFails(get(ref(owner, path)));
+  await assertFails(get(ref(other, `${companyId}/${path}`)));
 });
 
 test("branch deletion requires the trusted lifecycle service", async () => {
   const manager = testEnv.authenticatedContext(managerUid).database();
   const stranger = testEnv.authenticatedContext("stranger").database();
 
-  // Owner (in companyProfile.ownerUids) may remove the whole branch node.
+  // Even an owner must use the lifecycle service.
   await assertFails(remove(ref(manager, `${companyId}/branches/${otherBranchId}`)));
   // A stranger cannot remove a branch.
   await assertFails(remove(ref(stranger, `${companyId}/branches/${branchId}`)));
@@ -210,11 +226,8 @@ test("branch deletion requires the trusted lifecycle service", async () => {
 test("an enrolled device can read its branch but cannot write orders or stock", async () => {
   const manager = testEnv.authenticatedContext(managerUid).database();
   const kioskDb = kiosk(companyKioskUid);
-  await assertSucceeds(set(ref(manager, `${companyId}/branches/${branchId}/kiosks/${companyKioskUid}`), {
-    kioskUid: companyKioskUid,
-    name: "Nivel Hills Kiosk",
-    isActive: true,
-  }));
+  await assertSucceeds(enroll(manager, companyKioskUid, { name: "Nivel Hills Kiosk" }));
+  assert.equal((await get(ref(kioskDb, `${branchPath}/inventory/Drinks/coffee/sizes/Medium/stock`))).val(), 5);
 
   const id = "123e4567-e89b-12d3-a456-426614174001";
   const order = validOrder(companyKioskUid, id);
@@ -222,132 +235,81 @@ test("an enrolled device can read its branch but cannot write orders or stock", 
     [`${companyId}/branches/${branchId}/logs/${id}`]: order,
     [`${companyId}/branches/${branchId}/inventory/Drinks/coffee/sizes/Medium/stock`]: 4,
   }));
-  await assertSucceeds(get(ref(kioskDb, `${companyId}/branches/${branchId}/appSettings`)));
+  assert.equal((await get(ref(kioskDb, `${branchPath}/appSettings/backgroundTheme`))).val(), "Light");
   await assertFails(get(ref(kioskDb, `${companyId}/branches/${otherBranchId}/categories`)));
 });
 
-test("two-step workspace onboarding mirrors the app writes", async () => {
-  const owner = testEnv.authenticatedContext("new-owner").database();
-  const co = "company-touch-co-test";
-  const br = "branch-touch-co-test";
-
-  // Step 1a: companyProfile via single-path set() (bootstrap ownership)
-  await assertSucceeds(set(ref(owner, `${co}/companyProfile`), {
-    companyId: co,
-    companyName: "Touch Co",
-    ownerUids: { "new-owner": true },
-    createdAt: { ".sv": "timestamp" },
-  }));
-  // Step 1b: minimal branchProfile (validated fields)
-  await assertSucceeds(set(ref(owner, `${co}/branches/${br}/branchProfile`), {
-    branchId: br,
-    branchName: "Main",
-    companyId: co,
-    ownerUid: "new-owner",
-    plan: "free",
-  }));
-  // A one-time Starter entitlement is created after the profile and before
-  // any operational writes. A second client write to it must be refused.
-  const entitlementPath = `billingEntitlements/${co}/${br}`;
-  await assertSucceeds(set(ref(owner, entitlementPath), {
-    companyId: co, branchId: br, ownerUid: "new-owner", plan: "starter",
-    subscriptionStatus: "trialing",
-    periodStartAt: { ".sv": "timestamp" },
-    trialStartedAt: { ".sv": "timestamp" },
-    periodEndAt: Date.now() + 14 * 86400000,
-  }));
-  await assertFails(update(ref(owner, entitlementPath), { plan: "premium" }));
-  // Step 1c: extended branchProfile fields, one at a time (app behavior)
-  const extended = {
-    businessName: "Touch Co",
-    companyName: "Touch Co",
-    name: "Main",
-    location: "Cebu City",
-    serviceType: "restaurant",
-    contactPhone: "09321234567",
-    currency: "PHP",
-    timezone: "Asia/Manila",
-    operatingHours: "9:00 AM - 9:00 PM",
-    subscriptionStatus: "inactive",
-    trialEndsAt: null,
-    createdAt: { ".sv": "timestamp" },
+test("workspace onboarding creates a Starter trial, full workspace and owner account", async () => {
+  const uid = "new-owner";
+  const owner = testEnv.authenticatedContext(uid).database();
+  const companyId = "company-touch-co-test";
+  const branchId = "branch-touch-co-test";
+  const branch = `${companyId}/branches/${branchId}`;
+  const user = `${companyId}/users/${uid}`;
+  const companyName = "Touch Co";
+  const name = "Main";
+  const email = "owner@example.com";
+  const now = { ".sv": "timestamp" };
+  const details = {
+    location: "Cebu City", serviceType: "restaurant", contactPhone: "09321234567",
+    currency: "PHP", timezone: "Asia/Manila", operatingHours: "9:00 AM - 9:00 PM",
   };
-  for (const [f, v] of Object.entries(extended)) {
-    await assertSucceeds(set(ref(owner, `${co}/branches/${br}/branchProfile/${f}`), v));
+  const workspace = {
+    companyId, companyName, businessName: companyName, branchId, branchName: name, ...details,
+    onboardingComplete: false, createdAt: now,
+    branches: { [branchId]: { companyId, branchId, name, ...details } },
+  };
+
+  // createWorkspace establishes ownership and the trial before operational writes.
+  await assertSucceeds(set(ref(owner, `${companyId}/companyProfile`), {
+    companyId, companyName, ownerUids: { [uid]: true }, createdAt: now,
+  }));
+  await assertSucceeds(set(ref(owner, `${branch}/branchProfile`), {
+    companyId, branchId, branchName: name, ownerUid: uid,
+  }));
+  const entitlement = ref(owner, `billingEntitlements/${companyId}/${branchId}`);
+  await assertSucceeds(set(entitlement, {
+    companyId, branchId, ownerUid: uid, plan: "starter", subscriptionStatus: "trialing",
+    periodStartAt: now, trialStartedAt: now, periodEndAt: Date.now() + 14 * 86400000,
+  }));
+  await assertFails(update(entitlement, { plan: "premium" }));
+  const trial = (await assertSucceeds(get(entitlement))).val();
+  assert.equal(trial.plan, "starter");
+  assert.equal(trial.subscriptionStatus, "trialing");
+
+  const extended = { businessName: companyName, companyName, name, ...details, createdAt: now };
+  for (const [field, value] of Object.entries(extended)) {
+    await assertSucceeds(set(ref(owner, `${branch}/branchProfile/${field}`), value));
   }
+  await assertSucceeds(set(ref(owner, user), {
+    uid, email, displayName: "Owner", photoURL: "", provider: "google", companyId, companyName,
+    companyRole: "owner", role: "owner", branchIds: { [branchId]: true }, workspace,
+    createdAt: now, updatedAt: now,
+  }));
+  await assertSucceeds(set(ref(owner, `${branch}/appSettings`), {
+    businessName: companyName, branchLocation: details.location, currency: details.currency,
+    timezone: details.timezone, operatingHours: details.operatingHours, backgroundTheme: "Default",
+  }));
+  await assertSucceeds(set(ref(owner, `${branch}/users/${uid}`), {
+    uid, email, role: "owner", addedAt: now,
+  }));
+  await assertSucceeds(set(ref(owner, `${user}/workspace`), {
+    ...workspace, onboardingComplete: true, updatedAt: now,
+  }));
+  const account = ref(owner, `accounts/${uid}`);
+  const pointer = { uid, companyId, activeBranchId: branchId, updatedAt: now };
+  await assertSucceeds(set(account, { ...pointer, role: "owner" }));
+  await assertFails(set(account, pointer)); // Missing role.
+  await assertFails(set(account, { activeBranchId: branchId, updatedAt: now }));
 
-  // Step 2: user profile + appSettings + branch users, after ownership exists
-  await assertSucceeds(set(ref(owner, `${co}/users/new-owner`), {
-    uid: "new-owner",
-    email: "owner@example.com",
-    companyId: co,
-    companyRole: "owner",
-    role: "owner",
-    branchIds: { [br]: true },
-  }));
-  await assertSucceeds(set(ref(owner, `${co}/branches/${br}/appSettings`), {
-    businessName: "Touch Co",
-    branchLocation: "Cebu City",
-    currency: "PHP",
-    timezone: "Asia/Manila",
-    operatingHours: "9:00 AM - 9:00 PM",
-    backgroundTheme: "Default",
-  }));
-  await assertSucceeds(set(ref(owner, `${co}/branches/${br}/users/new-owner`), {
-    uid: "new-owner", email: "owner@example.com", role: "owner",
-  }));
-
-  // Step 3: the FULL workspace object must be persisted under users/$uid/workspace.
-  // (Regression test for the `/home/null` grey-screen bug: a bare
-  //  { onboardingComplete: true } stub leaves branchId undefined, so the app's
-  //  getUserBranch() returns null and LoginPage navigates to `/home/null`.)
-  await assertSucceeds(set(ref(owner, `${co}/users/new-owner/workspace`), {
-    companyId: co,
-    companyName: "Touch Co",
-    branchId: br,
-    businessName: "Touch Co",
-    branchName: "Main",
-    location: "Cebu City",
-    serviceType: "restaurant",
-    contactPhone: "09321234567",
-    currency: "PHP",
-    timezone: "Asia/Manila",
-    operatingHours: "9:00 AM - 9:00 PM",
-    plan: "free",
-    subscriptionStatus: "inactive",
-    onboardingComplete: true,
-    updatedAt: { ".sv": "timestamp" },
-    branches: {
-      [br]: {
-        branchId: br,
-        name: "Main",
-        location: "Cebu City",
-        serviceType: "restaurant",
-        contactPhone: "09321234567",
-        currency: "PHP",
-        timezone: "Asia/Manila",
-        operatingHours: "9:00 AM - 9:00 PM",
-        plan: "free",
-        subscriptionStatus: "inactive",
-      },
-    },
-  }));
-
-  // Step 4: accounts/{uid} must include uid + companyId + activeBranchId.
-  // (Regression for the add-branch permission_denied: writing only
-  //  { activeBranchId, updatedAt } violates accounts .validate
-  //  hasChildren(['uid','companyId','activeBranchId']) → denied.)
-  await assertSucceeds(set(ref(owner, `accounts/new-owner`), {
-    uid: "new-owner",
-    companyId: co,
-    activeBranchId: br,
-    updatedAt: { ".sv": "timestamp" },
-  }));
-  // And the old incomplete form must FAIL validation.
-  await assertFails(set(ref(owner, `accounts/new-owner`), {
-    activeBranchId: br,
-    updatedAt: { ".sv": "timestamp" },
-  }));
+  // A completion-only stub used to redirect the owner to /home/null.
+  const saved = (await assertSucceeds(get(account))).val();
+  const home = (await assertSucceeds(get(ref(owner, `${saved.companyId}/users/${uid}/workspace`)))).val();
+  assert.equal(saved.role, "owner");
+  assert.equal(saved.activeBranchId, branchId);
+  assert.equal(home.onboardingComplete, true);
+  assert.equal(home.branchId, saved.activeBranchId);
+  assert.deepEqual(home.branches, workspace.branches);
 });
 
 test("retry after partial company works", async () => {
@@ -371,132 +333,119 @@ test("retry after partial company works", async () => {
 });
 
 // ===== Delegated roles: owner / branch manager / staff =====
-//
-// These fixtures mirror how the portal writes: staff restock and toggle
-// availability, managers additionally edit the menu and correct the books, and
-// the company owner keeps branch + billing control.
 
-const branchPath = `${companyId}/branches/${branchId}`;
-
-test("subscription upgrade and downgrade persist both owner billing records without changing operations", async () => {
+test("legacy owner plan edits leave the shared entitlement and operations unchanged", async () => {
   const owner = testEnv.authenticatedContext(managerUid).database();
-  const workspacePath = `${companyId}/users/${managerUid}/workspace`;
-  const profilePath = `${branchPath}/branchProfile`;
-  await assertSucceeds(set(ref(owner, workspacePath), {
-    companyId,
-    branchId,
-    plan: "free",
-    subscriptionStatus: "inactive",
-    onboardingComplete: true,
-  }));
-  await testEnv.withSecurityRulesDisabled(async (context) => {
-    await set(ref(context.database(), `${branchPath}/logs/existing-order`), validOrder());
+  const workspace = ref(owner, `${companyId}/users/${managerUid}/workspace`);
+  const profile = ref(owner, `${branchPath}/branchProfile`);
+  const order = validOrder();
+  await testEnv.withSecurityRulesDisabled(async context => {
+    await set(ref(context.database(), `${branchPath}/logs/${order.orderId}`), order);
   });
-  const before = (await get(ref(owner, branchPath))).val();
-  const trialEndsAt = Date.now() + 14 * 24 * 60 * 60 * 1000;
 
-  // Match workspaceApi's two sequential update() calls, including the null
-  // expiry on downgrade. A root update alone would not exercise this flow.
+  // Even the owner must read operational resources separately from private branch data.
+  await assertFails(get(ref(owner, branchPath)));
+  const protectedPaths = [
+    `${branchPath}/categories`, `${branchPath}/inventory`, `${branchPath}/logs`,
+    `billingEntitlements/${companyId}/${branchId}`,
+  ];
+  const before = new Map();
+  for (const path of protectedPaths) {
+    const snapshot = await assertSucceeds(get(ref(owner, path)));
+    assert.ok(snapshot.exists(), path);
+    before.set(path, snapshot.val());
+  }
+
+  // Old clients wrote both display records sequentially; neither controls access.
+  const trialEndsAt = Date.now() + 14 * 86400000;
   for (const billing of [
     { plan: "subscription", subscriptionStatus: "trialing", trialEndsAt },
     { plan: "free", subscriptionStatus: "inactive", trialEndsAt: null },
     { plan: "subscription", subscriptionStatus: "trialing", trialEndsAt: trialEndsAt + 1000 },
   ]) {
     const patch = { ...billing, updatedAt: { ".sv": "timestamp" } };
-    await assertSucceeds(update(ref(owner, workspacePath), patch));
-    await assertSucceeds(update(ref(owner, profilePath), patch));
-
-    for (const recordPath of [workspacePath, profilePath]) {
-      const record = (await assertSucceeds(get(ref(owner, recordPath)))).val();
+    await assertSucceeds(update(workspace, patch));
+    await assertSucceeds(update(profile, patch));
+    const home = (await assertSucceeds(get(workspace))).val();
+    const branch = (await assertSucceeds(get(profile))).val();
+    for (const record of [home, branch]) {
       assert.equal(record.plan, billing.plan);
       assert.equal(record.subscriptionStatus, billing.subscriptionStatus);
       assert.equal(record.trialEndsAt ?? null, billing.trialEndsAt);
       assert.equal(typeof record.updatedAt, "number");
     }
-    const after = (await get(ref(owner, branchPath))).val();
-    for (const key of ["categories", "inventory", "logs"]) {
-      assert.deepEqual(after[key], before[key], `${key} must survive a plan change`);
+    assert.equal(home.onboardingComplete, true);
+    assert.equal(home.branchId, branchId);
+    assert.equal(branch.managerUid, branchManagerUid);
+    for (const [path, value] of before) {
+      assert.deepEqual((await assertSucceeds(get(ref(owner, path)))).val(), value, path);
     }
-    assert.equal(after.branchProfile.managerUid, branchManagerUid);
-    assert.equal((await get(ref(owner, workspacePath))).val().onboardingComplete, true);
   }
 });
 
 for (const [role, uid] of [["manager", branchManagerUid], ["staff", staffUid]]) {
-  test(`${role} can read the branch plan but cannot change branch or owner billing`, async () => {
+  test(`${role} can read the shared plan but cannot change it or owner billing metadata`, async () => {
     const owner = testEnv.authenticatedContext(managerUid).database();
     const member = testEnv.authenticatedContext(uid).database();
     const profilePath = `${branchPath}/branchProfile`;
     const workspacePath = `${companyId}/users/${managerUid}/workspace`;
+    const entitlement = ref(member, `billingEntitlements/${companyId}/${branchId}`);
+    const shared = (await assertSucceeds(get(entitlement))).val();
+    assert.equal(shared.plan, "basic");
+    assert.equal(shared.subscriptionStatus, "active");
+    await assertFails(update(entitlement, { plan: "premium" }));
+    await assertFails(remove(entitlement));
     const trial = {
-      plan: "subscription",
-      subscriptionStatus: "trialing",
-      trialEndsAt: Date.now() + 14 * 24 * 60 * 60 * 1000,
+      plan: "subscription", subscriptionStatus: "trialing", trialEndsAt: Date.now() + 14 * 86400000,
     };
     const free = { plan: "free", subscriptionStatus: "inactive", trialEndsAt: null };
 
     for (const [current, attempted] of [[free, trial], [trial, free]]) {
       await assertSucceeds(update(ref(owner, workspacePath), current));
       await assertSucceeds(update(ref(owner, profilePath), current));
-      const before = (await assertSucceeds(get(ref(member, profilePath)))).val();
-      assert.equal(before.plan, current.plan);
-      assert.equal(before.subscriptionStatus, current.subscriptionStatus);
-
-      // Reject each app write separately and direct edits to individual fields.
-      for (const recordPath of [workspacePath, profilePath]) {
-        await assertFails(update(ref(member, recordPath), attempted));
+      const profile = (await assertSucceeds(get(ref(member, profilePath)))).val();
+      const workspace = (await assertSucceeds(get(ref(owner, workspacePath)))).val();
+      for (const [field, value] of Object.entries(current)) {
+        assert.equal(profile[field] ?? null, value);
+        assert.equal(workspace[field] ?? null, value);
+      }
+      for (const path of [workspacePath, profilePath]) {
+        await assertFails(update(ref(member, path), attempted));
         for (const [field, value] of Object.entries(attempted)) {
-          await assertFails(set(ref(member, `${recordPath}/${field}`), value));
+          await assertFails(set(ref(member, `${path}/${field}`), value));
         }
       }
-      assert.deepEqual((await get(ref(member, profilePath))).val(), before);
-      assert.deepEqual((await get(ref(owner, workspacePath))).val(),
-        Object.fromEntries(Object.entries(current).filter(([, value]) => value !== null)));
+      assert.deepEqual((await get(ref(member, profilePath))).val(), profile);
+      assert.deepEqual((await get(ref(owner, workspacePath))).val(), workspace);
+      assert.deepEqual((await get(entitlement)).val(), shared);
     }
   });
 }
 
-test("staff can append inventory history, which is written on every restock", async () => {
-  const staff = testEnv.authenticatedContext(staffUid).database();
-  const manager = testEnv.authenticatedContext(branchManagerUid).database();
-
-  // adjustStock() updates stock and then appends a history entry. If this write
-  // is denied the stock correction lands half-applied and throws to the caller.
-  await assertSucceeds(set(ref(staff, `${branchPath}/inventoryHistory/coffee/-N2`), {
-    type: "increase",
-    quantity: 2,
-    userId: staffUid,
-  }));
-  await assertSucceeds(set(ref(manager, `${branchPath}/inventoryHistory/coffee/-N3`), {
-    type: "decrease",
-    quantity: 1,
-    userId: branchManagerUid,
-  }));
-  await assertSucceeds(get(ref(staff, `${branchPath}/inventoryHistory/coffee`)));
+test("branch members can inspect restocks but cannot forge or erase inventory history", async () => {
+  const history = `${branchPath}/inventoryHistory/coffee`;
+  for (const uid of [staffUid, branchManagerUid, managerUid]) {
+    const db = testEnv.authenticatedContext(uid).database();
+    assert.equal((await get(ref(db, `${history}/-N1`))).val().quantity, 1);
+    await assertFails(set(ref(db, `${history}/-N2`), { type: "increase", quantity: 2, userId: uid }));
+    await assertFails(update(ref(db, `${history}/-N1`), { quantity: 99 }));
+    await assertFails(remove(ref(db, `${history}/-N1`)));
+  }
+  await assertFails(get(ref(testEnv.authenticatedContext(outsiderUid).database(), history)));
 });
 
-test("only managers and owners may write the menu audit trail", async () => {
-  const staff = testEnv.authenticatedContext(staffUid).database();
-  const manager = testEnv.authenticatedContext(branchManagerUid).database();
-  const owner = testEnv.authenticatedContext(managerUid).database();
-
-  // addMenuLog() rides along with every menu edit, so it must succeed for the
-  // two roles that can edit the menu and fail for the one that cannot.
-  await assertSucceeds(set(ref(manager, `${branchPath}/menuLogs/-M1`), {
-    email: "bm@example.com",
-    action: "Added item",
-    timestamp: 2,
-  }));
-  await assertSucceeds(set(ref(owner, `${branchPath}/menuLogs/-M2`), {
-    email: "manager@example.com",
-    action: "Edited item",
-    timestamp: 3,
-  }));
-  await assertFails(set(ref(staff, `${branchPath}/menuLogs/-M3`), {
-    email: "staff@example.com",
-    action: "Added item",
-    timestamp: 4,
-  }));
+test("managers and owners can inspect the menu audit trail but only the service writes it", async () => {
+  const logs = `${branchPath}/menuLogs`;
+  for (const uid of [staffUid, branchManagerUid, managerUid]) {
+    const db = testEnv.authenticatedContext(uid).database();
+    if (uid === staffUid) await assertFails(get(ref(db, logs)));
+    else assert.equal((await get(ref(db, `${logs}/-N1`))).val().action, "Added item");
+    await assertFails(set(ref(db, `${logs}/-M1`), {
+      email: `${uid}@example.com`, action: "Added item", timestamp: 2,
+    }));
+    await assertFails(update(ref(db, `${logs}/-N1`), { action: "Edited item" }));
+    await assertFails(remove(ref(db, `${logs}/-N1`)));
+  }
 });
 
 test("staff can read the trash bin but not write it; only the owner can empty it", async () => {
@@ -589,187 +538,123 @@ test("an order's recorded fields cannot be rewritten in place, even by the owner
   await assertFails(update(ref(owner, `${logsPath}/${id}`), { customerName: "Someone Else" }));
 });
 
+// Mirror the portal's atomic team writes without depending on the web checkout.
+function assignMember(db, actorUid, uid, role, { branch = branchId, replaced } = {}) {
+  const path = `${companyId}/branches/${branch}`;
+  const email = `${uid}@example.test`;
+  const timestamp = { ".sv": "timestamp" };
+  const changes = {
+    [`${path}/users/${uid}`]: { uid, email, role, addedBy: actorUid, addedAt: timestamp },
+    [`${companyId}/users/${uid}`]: {
+      uid, email, displayName: "Team member", companyId, companyRole: role, role,
+      branchIds: { [branch]: true }, workspace: { companyId, branchId: branch, onboardingComplete: true },
+      createdAt: timestamp, updatedAt: timestamp,
+    },
+    [`accounts/${uid}`]: { uid, companyId, activeBranchId: branch, role, updatedAt: timestamp },
+  };
+  if (role === "manager") {
+    changes[`${path}/branchProfile/managerUid`] = uid;
+    if (replaced && replaced !== uid) {
+      for (const row of [`${path}/users/${replaced}`, `${companyId}/users/${replaced}`, `accounts/${replaced}`]) {
+        changes[`${row}/role`] = "staff";
+        changes[`${row}/updatedAt`] = timestamp;
+      }
+      changes[`${companyId}/users/${replaced}/companyRole`] = "staff";
+    }
+  }
+  return update(ref(db), changes);
+}
+
+function removeMember(db, uid) {
+  return update(ref(db), {
+    [`${branchPath}/users/${uid}`]: null,
+    [`${companyId}/users/${uid}`]: null,
+    [`accounts/${uid}`]: null,
+  });
+}
+
 test("a branch manager cannot write outside the branch they run", async () => {
   const manager = testEnv.authenticatedContext(branchManagerUid).database();
-
-  // Menu edits and roster changes are scoped to the manager's own branch.
-  await assertFails(set(ref(manager, `${companyId}/branches/${otherBranchId}/categories/Drinks/tea`), {
-    name: "Tea",
-    price: 90,
-  }));
-  await assertFails(set(ref(manager, `${companyId}/branches/${otherBranchId}/users/new-hire`), {
-    uid: "new-hire",
-    role: "staff",
-  }));
-  // Another company is out of reach entirely.
+  const other = `${companyId}/branches/${otherBranchId}`;
+  const tea = { name: "Tea", price: 90 };
+  // Catalog structure is server-owned even in the manager's own branch.
+  await assertFails(set(ref(manager, `${other}/categories/Drinks/tea`), tea));
+  await assertFails(set(ref(manager, `${branchPath}/categories/Drinks/tea`), tea));
+  await assertFails(set(ref(manager, `${other}/appSettings/backgroundTheme`), "Dark"));
+  await assertFails(set(ref(manager, `${other}/users/new-hire`), { uid: "new-hire", role: "staff" }));
+  await assertFails(assignMember(manager, branchManagerUid, "new-hire", "staff", { branch: otherBranchId }));
   await assertFails(get(ref(manager, "company-someone-else/branches/branch-x/categories")));
-  // Branch control stays with the company owner.
-  await assertFails(remove(ref(manager, `${companyId}/branches/${otherBranchId}`)));
-
-  // The same write inside their own branch is fine, which is what makes the
-  // denials above about scope rather than about the operation.
-  await assertSucceeds(set(ref(manager, `${branchPath}/categories/Drinks/tea`), {
-    name: "Tea",
-    price: 90,
-  }));
+  await assertFails(remove(ref(manager, other)));
+  await assertSucceeds(set(ref(manager, `${branchPath}/appSettings/backgroundTheme`), "Dark"));
+  await assertSucceeds(assignMember(manager, branchManagerUid, "new-hire", "staff"));
 });
 
 test("a branch manager cannot promote anyone to manager", async () => {
   const manager = testEnv.authenticatedContext(branchManagerUid).database();
   const owner = testEnv.authenticatedContext(managerUid).database();
-  const newbie = "brand-new-staff";
-
-  // Managers add staff only — never a peer, and never the owner slot.
-  await assertSucceeds(set(ref(manager, `${branchPath}/users/${newbie}`), {
-    uid: newbie,
-    role: "staff",
-  }));
-  await assertFails(set(ref(manager, `${branchPath}/users/promoted`), {
-    uid: "promoted",
-    role: "manager",
-  }));
-  await assertFails(set(ref(manager, `${branchPath}/users/fake-owner`), {
-    uid: "fake-owner",
-    role: "owner",
-  }));
-  await assertSucceeds(set(ref(owner, `${branchPath}/users/appointed`), {
-    uid: "appointed",
-    role: "manager",
-  }));
+  const handover = { replaced: branchManagerUid };
+  await assertSucceeds(assignMember(manager, branchManagerUid, "new-hire", "staff"));
+  for (const role of ["manager", "owner"]) {
+    await assertFails(set(ref(manager, `${branchPath}/users/peer`), { uid: "peer", role }));
+    await assertFails(set(ref(manager, `${branchPath}/users/new-hire/role`), role));
+  }
+  await assertFails(assignMember(manager, branchManagerUid, "new-hire", "manager", handover));
+  await assertSucceeds(assignMember(owner, managerUid, "new-hire", "manager", handover));
 });
 
 test("replacing a manager means stepping the role down, not just moving the pointer", async () => {
   const owner = testEnv.authenticatedContext(managerUid).database();
   const outgoing = testEnv.authenticatedContext(branchManagerUid).database();
+  const successor = testEnv.authenticatedContext("successor").database();
+  const pointer = `${branchPath}/branchProfile/managerUid`;
+  const theme = `${branchPath}/appSettings/backgroundTheme`;
+  const handover = { replaced: branchManagerUid };
 
-  // The accounts row provisioning writes, which is what loadAccessContext() reads
-  // as accountRole.
-  await testEnv.withSecurityRulesDisabled(async (context) => {
-    await set(ref(context.database(), `accounts/${branchManagerUid}`), {
-      uid: branchManagerUid,
-      companyId,
-      activeBranchId: branchId,
-      role: "manager",
-    });
-  });
-
-  // In post, they run the branch — the menu is theirs to edit.
-  await assertSucceeds(
-    set(ref(outgoing, `${branchPath}/categories/Drinks/tea`), { name: "Tea", price: 90 })
-  );
-
-  // Handing branchProfile/managerUid to a successor is NOT the handover. Menu
-  // writes read the membership row's role, so moving the pointer alone leaves the
-  // outgoing manager editing the menu, the settings and the thresholds.
-  await testEnv.withSecurityRulesDisabled(async (context) => {
-    await set(ref(context.database(), `${branchPath}/branchProfile/managerUid`), "successor-uid");
-  });
-  await assertSucceeds(
-    set(ref(outgoing, `${branchPath}/categories/Drinks/juice`), { name: "Juice", price: 80 })
-  );
-
-  // The step-down itself has to be writable by the owner, including the accounts
-  // row the owner is not permitted to read back.
-  await assertSucceeds(
-    update(ref(owner, `${branchPath}/users/${branchManagerUid}`), { role: "staff" })
-  );
-  await assertSucceeds(
-    update(ref(owner, `${companyId}/users/${branchManagerUid}`), {
-      role: "staff",
-      companyRole: "staff",
-    })
-  );
-  await assertSucceeds(update(ref(owner, `accounts/${branchManagerUid}`), { role: "staff" }));
-
-  // Only now is the branch closed to them, and the staff-adding power they held a
-  // moment ago goes with it.
-  await assertFails(
-    set(ref(outgoing, `${branchPath}/categories/Drinks/soda`), { name: "Soda", price: 70 })
-  );
-  await assertFails(
-    set(ref(outgoing, `${branchPath}/users/extra`), { uid: "extra", role: "staff" })
-  );
-
-  // Which leaves the outgoing manager as a normal member: they can still read
-  // their own row, so this is a step-down rather than an eviction.
-  await assertSucceeds(get(ref(outgoing, `${branchPath}/users/${branchManagerUid}`)));
+  await assertSucceeds(set(ref(outgoing, theme), "Dark"));
+  await assertFails(set(ref(owner, pointer), "successor"));
+  assert.equal((await get(ref(owner, pointer))).val(), branchManagerUid);
+  await assertSucceeds(assignMember(outgoing, branchManagerUid, "first-hire", "staff"));
+  await assertSucceeds(assignMember(owner, managerUid, "successor", "manager", handover));
+  assert.equal((await get(ref(owner, pointer))).val(), "successor");
+  for (const row of [`${branchPath}/users`, `${companyId}/users`, "accounts"]) {
+    assert.equal((await get(ref(outgoing, `${row}/${branchManagerUid}/role`))).val(), "staff");
+  }
+  assert.equal((await get(ref(outgoing, `${companyId}/users/${branchManagerUid}/companyRole`))).val(), "staff");
+  await assertFails(assignMember(owner, managerUid, "stale-successor", "manager", handover));
+  await assertFails(set(ref(outgoing, theme), "Light"));
+  await assertFails(set(ref(outgoing, `${branchPath}/users/extra`), { uid: "extra", role: "staff" }));
+  await assertFails(assignMember(outgoing, branchManagerUid, "extra", "staff"));
+  await assertSucceeds(set(ref(successor, theme), "Light"));
+  await assertSucceeds(assignMember(successor, "successor", "extra", "staff"));
 });
 
 test("a branch with no manager hands every management action back to its owner", async () => {
   const owner = testEnv.authenticatedContext(managerUid).database();
-  const neighbouringManager = testEnv.authenticatedContext(branchManagerUid).database();
+  const neighbour = testEnv.authenticatedContext(branchManagerUid).database();
   const unmanaged = `${companyId}/branches/${otherBranchId}`;
-
-  // IT Park has an ownerUid and no managerUid. That is both what a branch looks
-  // like at onboarding and what removing its only manager leaves behind, so the
-  // owner has to be able to run it directly — otherwise a manager leaving strands
-  // the branch until the owner can be talked through the database console.
-  await assertSucceeds(
-    set(ref(owner, `${unmanaged}/categories/Drinks/tea`), { name: "Tea", price: 90 })
-  );
-  await assertSucceeds(
-    set(ref(owner, `${unmanaged}/appSettings`), { businessName: "IT Park" })
-  );
-  await assertSucceeds(
-    set(ref(owner, `${unmanaged}/users/new-hire`), { uid: "new-hire", role: "staff" })
-  );
-  await assertSucceeds(
-    set(ref(owner, `${unmanaged}/kiosks/kiosk-1`), {
-      kioskUid: "kiosk-1",
-      name: "Counter",
-      isActive: true,
-    })
-  );
-
-  // Appointing a manager is how the fallback ends, so that write has to work too.
-  await assertSucceeds(
-    set(ref(owner, `${unmanaged}/branchProfile/managerUid`), "successor-uid")
-  );
-
-  // The fallback goes to the company owner, not to whoever else happens to hold a
-  // manager role somewhere nearby. The other branch's manager inherits nothing.
-  await assertFails(
-    set(ref(neighbouringManager, `${unmanaged}/categories/Drinks/tea`), { name: "Tea", price: 90 })
-  );
-  await assertFails(
-    set(ref(neighbouringManager, `${unmanaged}/users/new-hire`), { uid: "new-hire", role: "staff" })
-  );
-  await assertFails(
-    set(ref(neighbouringManager, `${unmanaged}/kiosks/kiosk-2`), {
-      kioskUid: "kiosk-2",
-      name: "Counter",
-      isActive: true,
-    })
-  );
+  const settings = { businessName: "IT Park" };
+  const target = { branch: otherBranchId };
+  const device = { ...target, name: "Counter" };
+  await assertFails(set(ref(neighbour, `${unmanaged}/categories/Drinks/tea`), { name: "Tea", price: 90 }));
+  await assertFails(set(ref(neighbour, `${unmanaged}/appSettings`), settings));
+  await assertFails(assignMember(neighbour, branchManagerUid, "new-hire", "staff", target));
+  await assertFails(enroll(neighbour, "kiosk-1", device));
+  await assertSucceeds(set(ref(owner, `${unmanaged}/appSettings`), settings));
+  await assertSucceeds(assignMember(owner, managerUid, "new-hire", "staff", target));
+  await assertSucceeds(enroll(owner, "kiosk-1", device));
+  await assertSucceeds(assignMember(owner, managerUid, "successor", "manager", target));
+  assert.equal((await get(ref(owner, `${unmanaged}/branchProfile/managerUid`))).val(), "successor");
 });
 
-test("removing a member clears the account record, which is the only record a delete can read from", async () => {
+test("removing a member clears the account record only in the owner's company", async () => {
   const owner = testEnv.authenticatedContext(managerUid).database();
-
-  // Deleting is the one write where newData is empty, so the ownership check has
-  // nothing to look the company up from. An owner deleting another member's
-  // record was refused, and the removal code swallowed the refusal — leaving the
-  // person's next sign-in still carrying a role for a company they had been taken
-  // out of.
-  await testEnv.withSecurityRulesDisabled(async (context) => {
-    await set(ref(context.database(), `accounts/${staffUid}`), {
-      uid: staffUid,
-      companyId,
-      activeBranchId: branchId,
-      role: "staff",
-    });
-  });
-
-  await assertSucceeds(remove(ref(owner, `accounts/${staffUid}`)));
-
-  // Still confined to the owner's own company: an account belonging to a company
-  // this person has no standing in is out of reach.
+  const staff = testEnv.authenticatedContext(staffUid).database();
+  await assertFails(get(ref(owner, `accounts/${staffUid}`)));
+  await assertSucceeds(removeMember(owner, staffUid));
+  assert.equal((await get(ref(staff, `accounts/${staffUid}`))).exists(), false);
   await testEnv.withSecurityRulesDisabled(async (context) => {
     await set(ref(context.database(), "accounts/someone-else"), {
-      uid: "someone-else",
-      companyId: "company-someone-else",
-      activeBranchId: "branch-someone-else",
-      role: "staff",
+      uid: "someone-else", companyId: "company-someone-else", activeBranchId: "branch-someone-else", role: "staff",
     });
   });
   await assertFails(remove(ref(owner, "accounts/someone-else")));
@@ -777,105 +662,55 @@ test("removing a member clears the account record, which is the only record a de
 
 test("a signed-in stranger cannot write itself into a company or branch", async () => {
   const stranger = testEnv.authenticatedContext(outsiderUid).database();
-
-  // Self-insertion is the escalation path, not a convenience: the company-wide
-  // .read trusts the member list, so a forged row buys read access to every
-  // branch the company owns, and a forged branch row named 'manager' buys the
-  // menu with it. Membership has to come from someone who already has standing.
   await assertFails(set(ref(stranger, `${companyId}/users/${outsiderUid}`), {
-    uid: outsiderUid,
-    email: "x@example.com",
-    companyId,
-    companyRole: "manager",
-    branchIds: { [branchId]: true },
+    uid: outsiderUid, email: "x@example.com", companyId, companyRole: "manager", role: "manager",
+    branchIds: { [branchId]: true }, workspace: { companyId, branchId, onboardingComplete: true },
   }));
-  await assertFails(set(ref(stranger, `${branchPath}/users/${outsiderUid}`), {
-    uid: outsiderUid,
-    role: "manager",
-  }));
-  await assertFails(set(ref(stranger, `${branchPath}/users/${outsiderUid}`), {
-    uid: outsiderUid,
-    role: "staff",
-  }));
-  // Nor can it mint an account record, which is what resolves companyId at login.
+  for (const role of ["manager", "staff"]) {
+    await assertFails(set(ref(stranger, `${branchPath}/users/${outsiderUid}`), { uid: outsiderUid, role }));
+  }
   await assertFails(set(ref(stranger, `accounts/${outsiderUid}`), {
-    uid: outsiderUid,
-    companyId,
-    activeBranchId: branchId,
-    role: "manager",
+    uid: outsiderUid, companyId, activeBranchId: branchId, role: "manager",
   }));
   await assertFails(set(ref(stranger, `${branchPath}/branchProfile/managerUid`), outsiderUid));
   await assertFails(get(ref(stranger, `${branchPath}/categories`)));
-
-  // Creating a company of its own is still allowed — that is onboarding, and the
-  // company does not exist yet, so nothing is overwritten.
   await assertSucceeds(set(ref(stranger, "company-stranger-own/companyProfile"), {
-    companyId: "company-stranger-own",
-    companyName: "Stranger Co",
-    ownerUids: { [outsiderUid]: true },
+    companyId: "company-stranger-own", companyName: "Stranger Co", ownerUids: { [outsiderUid]: true },
   }));
 });
 
 test("members maintain their own records without being able to re-rank themselves", async () => {
   const staff = testEnv.authenticatedContext(staffUid).database();
   const manager = testEnv.authenticatedContext(branchManagerUid).database();
-
-  // Sign-in refreshes the profile row, so self-service has to keep working.
-  await assertSucceeds(update(ref(staff, `${companyId}/users/${staffUid}`), {
-    displayName: "Renamed",
-  }));
-  await assertSucceeds(update(ref(staff, `${branchPath}/users/${staffUid}`), {
-    uid: staffUid,
-    role: "staff",
-    addedAt: 1,
-  }));
-
-  // But the role itself is not theirs to raise, in either record.
-  await assertFails(update(ref(staff, `${companyId}/users/${staffUid}`), {
-    companyRole: "manager",
-  }));
-  await assertFails(set(ref(staff, `${branchPath}/users/${staffUid}`), {
-    uid: staffUid,
-    role: "owner",
-  }));
-  await assertFails(set(ref(staff, `${branchPath}/users/${staffUid}`), {
-    uid: staffUid,
-    role: "manager",
-  }));
-
-  // A manager may not promote itself either.
-  await assertFails(set(ref(manager, `${branchPath}/users/${branchManagerUid}`), {
-    uid: branchManagerUid,
-    role: "owner",
-  }));
+  const profile = `${companyId}/users/${staffUid}`;
+  const membership = `${branchPath}/users/${staffUid}`;
+  await assertSucceeds(update(ref(staff, profile), { displayName: "Renamed" }));
+  assert.equal((await get(ref(staff, membership))).val().role, "staff");
+  // Self-service covers profile fields, not even a same-role rewrite of the roster.
+  await assertFails(update(ref(staff, membership), { uid: staffUid, role: "staff", addedAt: 1 }));
+  await assertFails(update(ref(staff, profile), { companyRole: "manager" }));
+  await assertFails(update(ref(staff, profile), { role: "manager" }));
+  await assertFails(set(ref(staff, `accounts/${staffUid}/role`), "manager"));
+  for (const role of ["owner", "manager"]) {
+    await assertFails(set(ref(staff, membership), { uid: staffUid, role }));
+  }
+  await assertFails(set(ref(manager, `${branchPath}/users/${branchManagerUid}/role`), "owner"));
 });
 
 test("a branch manager can take staff off the roster but not the owner", async () => {
   const manager = testEnv.authenticatedContext(branchManagerUid).database();
-  const hire = "short-lived-hire";
-
-  await assertSucceeds(set(ref(manager, `${branchPath}/users/${hire}`), {
-    uid: hire,
-    role: "staff",
-  }));
-  await assertSucceeds(set(ref(manager, `${companyId}/users/${hire}`), {
-    uid: hire,
-    email: "hire@example.com",
-    companyId,
-    companyRole: "staff",
-    branchIds: { [branchId]: true },
-  }));
-
-  // removeTeamMember() clears the branch row, the company profile and the account
-  // record; leaving any one of them behind strands a half-removed member.
-  await assertSucceeds(remove(ref(manager, `${branchPath}/users/${hire}`)));
-  await assertSucceeds(remove(ref(manager, `${companyId}/users/${hire}`)));
-
-  // The owner is not a manager's to remove, on either node.
+  const uid = "short-lived-hire";
+  const hire = testEnv.authenticatedContext(uid).database();
+  await assertSucceeds(assignMember(manager, branchManagerUid, uid, "staff"));
+  const rows = [`${branchPath}/users/${uid}`, `${companyId}/users/${uid}`, `accounts/${uid}`];
+  for (const row of rows) assert.equal((await get(ref(hire, row))).val().role, "staff");
+  await assertSucceeds(removeMember(manager, uid));
+  for (const row of rows) assert.equal((await get(ref(hire, row))).exists(), false);
+  await assertFails(removeMember(manager, managerUid));
   await assertFails(remove(ref(manager, `${branchPath}/users/${managerUid}`)));
   await assertFails(remove(ref(manager, `${companyId}/users/${managerUid}`)));
+  await assertFails(remove(ref(manager, `accounts/${managerUid}`)));
 });
-
 
 test("devices cannot self-enroll or reactivate and branch members cannot read another branch", async () => {
   const outsider = testEnv.authenticatedContext(outsiderUid).database();
@@ -883,59 +718,55 @@ test("devices cannot self-enroll or reactivate and branch members cannot read an
   const staff = testEnv.authenticatedContext(staffUid).database();
   const manager = testEnv.authenticatedContext(branchManagerUid).database();
   const owner = testEnv.authenticatedContext(managerUid).database();
-  await assertFails(set(ref(outsider, `${branchPath}/kiosks/${outsiderUid}`), {
-    kioskUid: outsiderUid, name: 'Forged', isActive: true,
-  }));
+  await assertFails(enroll(outsider, outsiderUid, { name: "Forged" }));
+  await assertFails(enroll(device, enabledUid, { name: "Self-enrollment" }));
+  await assertSucceeds(enroll(manager, enabledUid, { name: "Counter" }));
+  await assertSucceeds(enroll(manager, enabledUid, { isActive: false }));
+  await assertFails(enroll(device, enabledUid));
   await assertFails(update(ref(device, `${branchPath}/kiosks/${enabledUid}`), { isActive: true }));
-  await assertSucceeds(update(ref(staff, `${companyId}/users/${staffUid}/branchIds`), {
+  await assertFails(get(ref(device, `${branchPath}/categories`)));
+  await assertFails(update(ref(staff, `${companyId}/users/${staffUid}/branchIds`), {
     [otherBranchId]: true,
   }));
   await assertFails(get(ref(staff, `${companyId}/branches/${otherBranchId}/logs`)));
   await assertFails(get(ref(staff, `${companyId}/branches/${otherBranchId}/branchProfile`)));
   await assertFails(get(ref(manager, `${companyId}/branches/${otherBranchId}/inventory`)));
-  await testEnv.withSecurityRulesDisabled(async (context) => {
-    await set(ref(context.database(), `${companyId}/kioskEnrollments/other-device`), {
-      kioskUid: 'other-device', companyId, branchId: otherBranchId,
-      isActive: true, name: 'Other device', registeredAt: Date.now(),
-    });
-  });
+  await assertSucceeds(enroll(owner, "other-device", { branch: otherBranchId, name: "Other device" }));
+  await assertFails(get(ref(staff, `${companyId}/branches/${otherBranchId}/kiosks/other-device`)));
+  await assertFails(get(ref(staff, "kioskEnrollments/other-device")));
   await assertFails(get(ref(staff, `${companyId}/kioskEnrollments/other-device`)));
   await assertSucceeds(get(ref(staff, `${branchPath}/inventory`)));
   await assertSucceeds(get(ref(owner, `${companyId}/branches/${otherBranchId}/inventory`)));
 });
 
-test("staff can restock existing sizes but cannot edit inventory structure or settings", async () => {
-  const staff = testEnv.authenticatedContext(staffUid).database();
-  const manager = testEnv.authenticatedContext(branchManagerUid).database();
-  const device = kiosk(enabledUid);
+test("clients can read stock but only the service can restock or edit its structure", async () => {
+  const owner = testEnv.authenticatedContext(managerUid).database();
+  await assertSucceeds(enroll(owner, enabledUid, { name: "Stock reader" }));
   const size = `${branchPath}/inventory/Drinks/coffee/sizes/Medium`;
-  await assertSucceeds(update(ref(staff, size), {
-    stock: 7, currentStock: 7, lastUpdated: new Date().toISOString(),
-    lastModifiedBy: staffUid,
-  }));
-  await assertFails(set(ref(staff, `${size}/threshold`), 1));
-  await assertFails(set(ref(staff, `${branchPath}/inventory/Drinks/new-item`), { stock: 10 }));
-  await assertFails(set(ref(staff, `${branchPath}/appSettings/currency`), 'USD'));
-  await assertFails(set(ref(device, `${size}/stock`), 1));
-  await assertSucceeds(update(ref(manager, `${branchPath}/inventory/Drinks/coffee`), { threshold: 2 }));
+  for (const uid of [staffUid, branchManagerUid, managerUid, enabledUid]) {
+    const db = uid === enabledUid ? kiosk(uid) : testEnv.authenticatedContext(uid).database();
+    assert.equal((await get(ref(db, `${size}/stock`))).val(), 5);
+    await assertFails(update(ref(db, size), {
+      stock: 7, currentStock: 7, lastUpdated: new Date().toISOString(), lastModifiedBy: uid,
+    }));
+    await assertFails(set(ref(db, `${size}/stock`), 1));
+    await assertFails(set(ref(db, `${size}/threshold`), 1));
+    await assertFails(update(ref(db, `${branchPath}/inventory/Drinks/coffee`), { threshold: 2 }));
+    await assertFails(set(ref(db, `${branchPath}/inventory/Drinks/new-item`), { stock: 10 }));
+  }
+  const staff = testEnv.authenticatedContext(staffUid).database();
+  await assertFails(set(ref(staff, `${branchPath}/appSettings/currency`), "USD"));
+  assert.equal((await get(ref(owner, `${size}/stock`))).val(), 5);
 });
 
-test("the rules mirrored into the kiosk repo match the ones actually deployed", () => {
-  // The kiosk project keeps a copy of the policy at its root so it documents the
-  // rules it runs under. That copy is what drift made dangerous: it sat for two
-  // weeks carrying a policy where any signed-in account could write itself onto
-  // any branch as a manager, while the deployed rules had outgrown it. Nothing
-  // referenced it, so nothing caught it.
-  //
-  // It is checked rather than trusted, and it is compared byte for byte because
-  // the file is deployed verbatim - a reformat would still be the same policy,
-  // but it would also be an unexplained diff in a security file.
-  const mirror = fs.readFileSync(path.resolve("../database.rules.json"), "utf8");
-  assert.equal(
-    mirror,
-    rules,
-    "MenuApplication VsCode /database.rules.json no longer matches the deployed policy"
-  );
+test("the native mirror matches the reviewed web rules snapshot", () => {
+  // The emulator loads a symlink to the mirror. Comparing those paths alone
+  // cannot detect drift. Refresh this pin from E-Menu-Web with each rules sync.
+  // Source: E-Menu-Web 3c0e67dee603348533c5bf180a0278ebc7a45da2.
+  const gitText = rules.replaceAll("\r\n", "\n"); // Git may check out CRLF on Windows.
+  assert.equal(createHash("sha256").update(gitText).digest("hex"),
+    "60db4b962235f26b2278b2e8ef9f94f76a8f89841ed2e19bc7930886c9ddffb1");
+  assert.equal(fs.readFileSync(new URL("../database.rules.json", import.meta.url), "utf8"), rules);
 });
 
 // ===== Analytics exclusions =====
@@ -1071,152 +902,88 @@ test("flagging an order leaves the order record itself untouched", async () => {
 });
 
 // ===== Kiosk management =====
-//
-// Running a branch includes managing the tablets in it, so MANAGER_CAPS carries
-// MANAGE_KIOSKS and the Kiosks page is gated on it. The rules only ever allowed
-// the branch owner, which made every control on that page fail for the role the
-// page was opened for: register, enable, disable and deregister all write through
-// at least one owner-only path.
+
+test("an active branch registration alone does not authorize a legacy device", async () => {
+  const uid = "legacy-device";
+  await testEnv.withSecurityRulesDisabled(async context => {
+    await set(ref(context.database(), `${branchPath}/kiosks/${uid}`), {
+      kioskUid: uid, name: "Legacy", isActive: true,
+    });
+  });
+  const device = kiosk(uid);
+  for (const path of ["categories", "inventory", "appSettings"]) {
+    await assertFails(get(ref(device, `${branchPath}/${path}`)));
+  }
+  const manager = testEnv.authenticatedContext(branchManagerUid).database();
+  await assertSucceeds(enroll(manager, uid, { isActive: false }));
+  assert.equal((await get(ref(device, `kioskEnrollments/${uid}`))).val().isActive, false);
+});
 
 const newKioskUid = "branch-manager-enrolled-kiosk";
 
-test("a branch manager can register and manage a kiosk in their own branch", async () => {
+test("a manager can enroll a kiosk but cannot create or toggle only one record", async () => {
   const manager = testEnv.authenticatedContext(branchManagerUid).database();
-
-  // 1. the branch's kiosk record
-  await assertSucceeds(set(ref(manager, `${branchPath}/kiosks/${newKioskUid}`), {
-    kioskUid: newKioskUid,
-    name: "Front Counter",
-    isActive: true,
+  const row = ref(manager, `${branchPath}/kiosks/${newKioskUid}`);
+  const pointer = ref(manager, `kioskEnrollments/${newKioskUid}`);
+  const name = "Front Counter";
+  const now = { ".sv": "timestamp" };
+  await assertFails(set(row, {
+    kioskUid: newKioskUid, name, isActive: true, registeredAt: now, lastActiveAt: now,
   }));
-  // 2. toggling it, which is the same node
-  await assertSucceeds(update(ref(manager, `${branchPath}/kiosks/${newKioskUid}`), {
-    isActive: false,
-  }));
-  // 3. the company's enrollment record
-  await assertSucceeds(set(ref(manager, `${companyId}/kioskEnrollments/${newKioskUid}`), {
-    kioskUid: newKioskUid,
-    companyId,
-    branchId,
-    name: "Front Counter",
-    isActive: true,
-    registeredAt: 1,
-  }));
-  // 4. the root pointer the device reads before it knows its company
-  await assertSucceeds(set(ref(manager, `kioskEnrollments/${newKioskUid}`), {
-    companyId,
-    branchId,
-    isActive: true,
-    updatedAt: 1,
-  }));
+  await assertFails(set(pointer, { companyId, branchId, isActive: true, updatedAt: now }));
+  await assertSucceeds(enroll(manager, newKioskUid, { name }));
+  await assertFails(update(row, { isActive: false }));
+  await assertFails(update(pointer, { isActive: false }));
+  assert.equal((await get(row)).val().isActive, true);
+  await assertSucceeds(get(ref(kiosk(newKioskUid), `${branchPath}/categories`)));
 });
 
-test("staff cannot manage kiosks", async () => {
+test("staff cannot register or disable a kiosk", async () => {
   const staff = testEnv.authenticatedContext(staffUid).database();
-
-  await assertFails(set(ref(staff, `${branchPath}/kiosks/${newKioskUid}`), {
-    kioskUid: newKioskUid,
-    name: "Front Counter",
-    isActive: true,
-  }));
-  await assertFails(set(ref(staff, `${companyId}/kioskEnrollments/${newKioskUid}`), {
-    kioskUid: newKioskUid,
-    companyId,
-    branchId,
-    name: "Front Counter",
-    isActive: true,
-    registeredAt: 1,
-  }));
-  // The two records the portal's Enable/Disable switch writes on every toggle.
-  // Staff may see the kiosk list (MANAGE_KIOSKS is manager-and-above, so the
-  // buttons are hidden from them) but must not be able to revoke a device by
-  // hand from the console either.
-  await assertFails(update(ref(staff, `${companyId}/kioskEnrollments/${newKioskUid}`), {
-    isActive: false,
-  }));
-  await assertFails(update(ref(staff, `kioskEnrollments/${newKioskUid}`), {
-    isActive: false,
-  }));
+  const manager = testEnv.authenticatedContext(branchManagerUid).database();
+  const registration = { name: "Front Counter" };
+  await assertFails(enroll(staff, newKioskUid, registration));
+  await assertSucceeds(enroll(manager, newKioskUid, registration));
+  await assertFails(enroll(staff, newKioskUid, { isActive: false }));
+  await assertFails(update(ref(staff, `${branchPath}/kiosks/${newKioskUid}`), { isActive: false }));
+  await assertFails(update(ref(staff, `kioskEnrollments/${newKioskUid}`), { isActive: false }));
+  await assertSucceeds(get(ref(kiosk(newKioskUid), `${branchPath}/categories`)));
 });
 
 test("a branch manager cannot register a kiosk into another branch", async () => {
   const manager = testEnv.authenticatedContext(branchManagerUid).database();
-
-  // Managing devices is scoped to the branch being managed. The neighbouring
-  // branch has a different ownerUid and no managerUid pointing at this account.
-  await assertFails(set(ref(manager, `${companyId}/branches/${otherBranchId}/kiosks/${newKioskUid}`), {
-    kioskUid: newKioskUid,
-    name: "Smuggled",
-    isActive: true,
-  }));
-  await assertFails(set(ref(manager, `${companyId}/kioskEnrollments/${newKioskUid}`), {
-    kioskUid: newKioskUid,
-    companyId,
-    branchId: otherBranchId,
-    name: "Smuggled",
-    isActive: true,
-    registeredAt: 1,
-  }));
+  const owner = testEnv.authenticatedContext(managerUid).database();
+  const registration = { branch: otherBranchId, name: "Other counter" };
+  await assertFails(enroll(manager, newKioskUid, registration));
+  await assertSucceeds(enroll(owner, newKioskUid, registration));
+  await assertFails(enroll(manager, newKioskUid, { name: "Already assigned" }));
+  const pointer = await get(ref(kiosk(newKioskUid), `kioskEnrollments/${newKioskUid}`));
+  assert.equal(pointer.val().branchId, otherBranchId);
 });
 
-/**
- * The portal's Enable/Disable switch (setKioskActive) writes to three kiosk
- * records, and each write is an `update` carrying nothing but the flag and its
- * timestamps. That shape has to survive the merge: the branch record's validation
- * requires kioskUid/name/isActive, and the two enrolment records require
- * kioskUid/companyId/branchId/name/registeredAt, none of which the toggle
- * overwrites. The device then reads the root pointer, and the order rules read the
- * branch record, so both are switched here and both are exercised.
- */
-const toggledKioskUid = "toggle-target-kiosk";
-
-test("a manager can switch a kiosk off and on across every record the portal writes", async () => {
+test("a manager can revoke and restore access without losing the device registration", async () => {
   const manager = testEnv.authenticatedContext(branchManagerUid).database();
-  const kioskDb = kiosk(toggledKioskUid);
-
-  // Registered (the app's register shape), so the later updates have something to
-  // merge into rather than creating a record with missing required children.
-  await assertSucceeds(set(ref(manager, `${branchPath}/kiosks/${toggledKioskUid}`), {
-    kioskUid: toggledKioskUid,
-    name: "Toggle Target",
-    registeredAt: 1,
-    isActive: true,
-  }));
-  await assertSucceeds(set(ref(manager, `${companyId}/kioskEnrollments/${toggledKioskUid}`), {
-    kioskUid: toggledKioskUid,
-    companyId,
-    branchId,
-    name: "Toggle Target",
-    registeredAt: 1,
-    isActive: true,
-  }));
-  await assertSucceeds(set(ref(manager, `kioskEnrollments/${toggledKioskUid}`), {
-    companyId,
-    branchId,
-    isActive: true,
-  }));
-
-  // The switch itself: one flag, both directions, on all three records. The
-  // enrolment and pointer validations require children the update does not touch,
-  // so a validation that refused this shape would break the button in production.
-  const flip = async (isActive) => {
-    const flag = { isActive, lastActiveAt: 1, updatedAt: 1 };
-    await assertSucceeds(update(ref(manager, `${branchPath}/kiosks/${toggledKioskUid}`), flag));
-    await assertSucceeds(update(ref(manager, `${companyId}/kioskEnrollments/${toggledKioskUid}`), flag));
-    await assertSucceeds(update(ref(manager, `kioskEnrollments/${toggledKioskUid}`), flag));
-  };
-
-  const id = "123e4567-e89b-12d3-a456-4266141740aa";
-
-  await flip(false);
-  // Switched off means switched off for the device: the order rule reads the
-  // branch record, so the tablet cannot submit while it is off.
-  await assertFails(set(ref(kioskDb, `${branchPath}/logs/${id}`), validOrder(toggledKioskUid, id)));
-
-  // Switched back on, the same tablet works again — the whole point of the
-  // Enable button, which used to leave the root pointer off.
-  await flip(true);
-  await assertFails(set(ref(kioskDb, `${branchPath}/logs/${id}`), validOrder(toggledKioskUid, id)));
+  const uid = "toggle-target-kiosk";
+  const row = ref(manager, `${branchPath}/kiosks/${uid}`);
+  await assertSucceeds(enroll(manager, uid, { name: "Toggle Target" }));
+  const original = (await get(row)).val();
+  for (const isActive of [false, true]) {
+    await assertSucceeds(enroll(manager, uid, { isActive }));
+    const device = kiosk(uid);
+    const pointer = (await get(ref(device, `kioskEnrollments/${uid}`))).val();
+    const current = (await get(row)).val();
+    assert.equal(current.isActive, isActive);
+    assert.equal(pointer.isActive, isActive);
+    assert.equal(pointer.branchId, branchId);
+    assert.equal(current.name, original.name);
+    assert.equal(current.registeredAt, original.registeredAt);
+    const read = get(ref(device, `${branchPath}/categories`));
+    if (isActive) assert.equal((await read).exists(), true);
+    else await assertFails(read);
+    // Checkout goes through the trusted service, even while the device is active.
+    const order = validOrder(uid);
+    await assertFails(set(ref(device, `${branchPath}/logs/${order.orderId}`), order));
+  }
 });
 
 test('staff can patch availability without gaining menu editing access', async () => {
@@ -1230,40 +997,56 @@ test('staff can patch availability without gaining menu editing access', async (
   await assertFails(update(ref(db, `${companyId}/branches/${otherBranchId}/categories/Drinks/coffee`), { available: false }));
 });
 
-test('owner billing changes are atomic and members cannot partially apply them', async () => {
+test("legacy plan metadata updates are atomic and cannot change the protected entitlement", async () => {
   const owner = testEnv.authenticatedContext(managerUid).database();
   const workspacePath = `${companyId}/users/${managerUid}/workspace`;
   const profilePath = `${branchPath}/branchProfile`;
-  await set(ref(owner, workspacePath), { plan: 'free', subscriptionStatus: 'inactive' });
-  const before = (await get(ref(owner, branchPath))).val();
-  await assertFails(update(ref(owner), {
-    [`${workspacePath}/plan`]: 'subscription',
-    [`${profilePath}/branchId`]: 'wrong-branch',
-  }));
-  assert.equal((await get(ref(owner, `${workspacePath}/plan`))).val(), 'free');
-  assert.deepEqual((await get(ref(owner, branchPath))).val(), before);
-  for (const billing of [
-    { plan: 'subscription', subscriptionStatus: 'trialing', trialEndsAt: Date.now() + 86400000 },
-    { plan: 'free', subscriptionStatus: 'inactive', trialEndsAt: null },
+  const entitlementPath = `billingEntitlements/${companyId}/${branchId}`;
+  const read = async path => (await assertSucceeds(get(ref(owner, path)))).val();
+  const free = { plan: "free", subscriptionStatus: "inactive", trialEndsAt: null };
+  const trial = { plan: "subscription", subscriptionStatus: "trialing", trialEndsAt: Date.now() + 86400000 };
+  await assertSucceeds(update(ref(owner, workspacePath), free));
+  const originalHome = await read(workspacePath);
+  const originalProfile = await read(profilePath);
+  const resources = ["categories", "inventory", "logs", "users", "analytics", "deletedLogs",
+    "inventoryHistory", "menuLogs", "kiosks", "appSettings"];
+  const paths = [entitlementPath, ...resources.map(key => `${branchPath}/${key}`)];
+  const readOperations = () => Promise.all(paths.map(read));
+  const before = await readOperations();
+
+  for (const invalid of [
+    { [`${profilePath}/branchId`]: "wrong-branch" },
+    { [`${entitlementPath}/plan`]: "premium" },
   ]) {
+    await assertFails(update(ref(owner), { [`${workspacePath}/plan`]: trial.plan, ...invalid }));
+    assert.deepEqual(await read(workspacePath), originalHome);
+    assert.deepEqual(await read(profilePath), originalProfile);
+    assert.deepEqual(await readOperations(), before);
+  }
+
+  for (const [billing, attempted] of [[trial, free], [free, trial]]) {
     const changes = {};
     for (const [field, value] of Object.entries(billing)) {
       changes[`${workspacePath}/${field}`] = value;
       changes[`${profilePath}/${field}`] = value;
     }
     await assertSucceeds(update(ref(owner), changes));
-    const profile = (await get(ref(owner, profilePath))).val();
-    const workspace = (await get(ref(owner, workspacePath))).val();
-    for (const field of Object.keys(billing)) assert.equal(profile[field] ?? null, workspace[field] ?? null);
+    const profile = await read(profilePath);
+    const workspace = await read(workspacePath);
+    for (const [field, value] of Object.entries(billing)) {
+      assert.equal(profile[field] ?? null, value);
+      assert.equal(workspace[field] ?? null, value);
+    }
     for (const uid of [branchManagerUid, staffUid]) {
       const member = testEnv.authenticatedContext(uid).database();
-      await assertFails(update(ref(member), { [`${profilePath}/plan`]: 'subscription', [`${workspacePath}/plan`]: 'subscription' }));
-      assert.deepEqual((await get(ref(owner, profilePath))).val(), profile);
-      assert.deepEqual((await get(ref(owner, workspacePath))).val(), workspace);
+      await assertFails(update(ref(member), {
+        [`${profilePath}/plan`]: attempted.plan, [`${workspacePath}/plan`]: attempted.plan,
+      }));
+      assert.deepEqual(await read(profilePath), profile);
+      assert.deepEqual(await read(workspacePath), workspace);
     }
+    assert.deepEqual(await readOperations(), before);
   }
-  const after = (await get(ref(owner, branchPath))).val();
-  for (const key of ['categories', 'inventory', 'logs', 'users']) assert.deepEqual(after[key], before[key]);
 });
 
 test('protected trial can be created once and personal billing cannot grant access', async () => {
@@ -1286,10 +1069,9 @@ test('expired branch is readable but rejects all operational writes atomically',
   const staff = testEnv.authenticatedContext(staffUid).database();
   const device = kiosk(enabledUid);
   const id = '123e4567-e89b-12d3-a456-426614174099';
+  await assertSucceeds(enroll(manager, enabledUid, { name: "Device" }));
   await testEnv.withSecurityRulesDisabled(async context => {
-    const admin = context.database();
-    await update(ref(admin, `billingEntitlements/${companyId}/${branchId}`), { periodEndAt: 1 });
-    await set(ref(admin, `${branchPath}/kiosks/${enabledUid}`), { kioskUid: enabledUid, name: 'Device', isActive: true });
+    await update(ref(context.database(), `billingEntitlements/${companyId}/${branchId}`), { periodEndAt: 1 });
   });
   const stockPath = `${branchPath}/inventory/Drinks/coffee/sizes/Medium/stock`;
   const stockBefore = (await get(ref(owner, stockPath))).val();
@@ -1305,6 +1087,10 @@ test('expired branch is readable but rejects all operational writes atomically',
   }));
   assert.equal((await get(ref(owner, `${branchPath}/logs/${id}`))).exists(), false);
   assert.equal((await get(ref(owner, stockPath))).val(), stockBefore);
+  // Expiry must not prevent an administrator from revoking a lost device.
+  await assertSucceeds(enroll(manager, enabledUid, { isActive: false }));
+  await assertFails(enroll(manager, enabledUid));
+  assert.equal((await get(ref(device, `kioskEnrollments/${enabledUid}`))).val().isActive, false);
 });
 
 test('owner receives exactly one protected Starter trial for a new branch', async () => {
