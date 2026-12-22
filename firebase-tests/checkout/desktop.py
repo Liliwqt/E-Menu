@@ -118,18 +118,17 @@ def linux_key(title, key=0xFF0D, modifiers=()):
     if title == 'Menu':
         # Without a window manager, focusing the outer AWT frame does not deliver
         # key events to Swing. Only use the keyboard proxy of this fixture frame.
-        # Swing sets the title before it installs the menu accelerator. Wait
-        # until the menu bar has moved the Compose canvas below it.
         deadline = time.monotonic() + 10
         while True:
             tree = x11_tree('-id', match.group(1))
-            proxy = re.search(r'^\s*(0x[0-9a-f]+) "FocusProxy": \("Focus-Proxy-Window" "FocusProxy"\)',
-                              tree, re.MULTILINE)
-            if proxy and re.search(r'"sun-awt-X11-XCanvasPeer": .*?\d+x\d+\+\d+\+[1-9]\d*\s', tree):
-                target = int(proxy.group(1), 16)
-                break
+            proxy = re.search(r'^\s*(0x[0-9a-f]+) "FocusProxy":', tree, re.MULTILINE)
+            if proxy:
+                info = subprocess.check_output(['xwininfo', '-id', proxy.group(1)], encoding='utf8')
+                if 'Map State: IsViewable' in info:
+                    target = int(proxy.group(1), 16)
+                    break
             if time.monotonic() >= deadline:
-                raise RuntimeError('Local menu bar and AWT focus proxy did not become ready')
+                raise RuntimeError(f'Local menu keyboard receiver not visible: {tree[:1500]}')
             time.sleep(0.05)
     x11, xtest = ctypes.CDLL('libX11.so.6'), ctypes.CDLL('libXtst.so.6')
     ptr, word, integer = ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int
@@ -148,6 +147,11 @@ def linux_key(title, key=0xFF0D, modifiers=()):
         x11.XSetInputFocus(display, target, 2, 0)
         keys = [x11.XKeysymToKeycode(display, symbol) for symbol in (*modifiers, key)]
         x11.XSync(display, 0)
+        if title == 'Menu':
+            # The frame maps before Swing finishes installing its accelerators.
+            # Allow that first layout, then send the same single user gesture.
+            time.sleep(1)
+            print('Sending Return to web app to the mapped AWT keyboard receiver', flush=True)
         for code in keys:
             if not code or not xtest.XTestFakeKeyEvent(display, code, 1, 0):
                 raise RuntimeError('Failed to send local key press')
