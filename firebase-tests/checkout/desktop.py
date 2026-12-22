@@ -101,6 +101,23 @@ def linux_key(title, key=0xFF0D, modifiers=()):
     match = re.search(r'^\s*(0x[0-9a-f]+) "' + label + r'"', window_titles(), re.MULTILINE)
     if not match:
         raise RuntimeError(f'Could not find local fixture window: {title}')
+    target = int(match.group(1), 16)
+    if title == 'Menu':
+        # Without a window manager, focusing the outer AWT frame does not deliver
+        # key events to Swing. Only use the keyboard proxy of this fixture frame.
+        # Swing sets the title before it installs the menu accelerator. Wait
+        # until the menu bar has moved the Compose canvas below it.
+        deadline = time.monotonic() + 10
+        while True:
+            tree = subprocess.check_output(['xwininfo', '-id', match.group(1), '-tree'], encoding='utf8')
+            proxy = re.search(r'^\s*(0x[0-9a-f]+) "FocusProxy": \("Focus-Proxy-Window" "FocusProxy"\)',
+                              tree, re.MULTILINE)
+            if proxy and re.search(r'"sun-awt-X11-XCanvasPeer": .*?\d+x\d+\+\d+\+[1-9]\d*\s', tree):
+                target = int(proxy.group(1), 16)
+                break
+            if time.monotonic() >= deadline:
+                raise RuntimeError('Local menu bar and AWT focus proxy did not become ready')
+            time.sleep(0.05)
     x11, xtest = ctypes.CDLL('libX11.so.6'), ctypes.CDLL('libXtst.so.6')
     ptr, word, integer = ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int
     x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
@@ -115,7 +132,7 @@ def linux_key(title, key=0xFF0D, modifiers=()):
     if not display:
         raise RuntimeError('Local X display is unavailable')
     try:
-        x11.XSetInputFocus(display, int(match.group(1), 16), 2, 0)
+        x11.XSetInputFocus(display, target, 2, 0)
         keys = [x11.XKeysymToKeycode(display, symbol) for symbol in (*modifiers, key)]
         x11.XSync(display, 0)
         for code in keys:
