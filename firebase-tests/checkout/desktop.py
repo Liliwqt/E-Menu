@@ -88,9 +88,22 @@ def package_webkit():
         os.replace(staged, package)
 
 
+def x11_tree(*selector):
+    # A dialog can disappear between QueryTree and GetGeometry. Never treat a
+    # partial snapshot as proof that the dialog closed or menu entry was denied.
+    deadline = time.monotonic() + 2
+    while True:
+        snapshot = subprocess.run(['xwininfo', *selector, '-tree'], capture_output=True, encoding='utf8')
+        if not snapshot.returncode:
+            return snapshot.stdout
+        if time.monotonic() >= deadline or not re.search(r'X Error: (3: Bad Window|9: Bad Drawable)', snapshot.stderr):
+            raise RuntimeError(f'Could not inspect X11 windows: {snapshot.stderr.strip()}')
+        time.sleep(0.05)
+
+
 def window_titles():
     if not WINDOWS:
-        return subprocess.check_output(['xwininfo', '-root', '-tree'], encoding='utf8')
+        return x11_tree('-root')
     return subprocess.check_output(['powershell', '-NoProfile', '-Command',
                                     '(Get-Process).MainWindowTitle'], encoding='utf8', errors='replace')
 
@@ -109,7 +122,7 @@ def linux_key(title, key=0xFF0D, modifiers=()):
         # until the menu bar has moved the Compose canvas below it.
         deadline = time.monotonic() + 10
         while True:
-            tree = subprocess.check_output(['xwininfo', '-id', match.group(1), '-tree'], encoding='utf8')
+            tree = x11_tree('-id', match.group(1))
             proxy = re.search(r'^\s*(0x[0-9a-f]+) "FocusProxy": \("Focus-Proxy-Window" "FocusProxy"\)',
                               tree, re.MULTILINE)
             if proxy and re.search(r'"sun-awt-X11-XCanvasPeer": .*?\d+x\d+\+\d+\+[1-9]\d*\s', tree):
