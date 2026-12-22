@@ -30,10 +30,40 @@ def package():
     subprocess.run(GRADLE + [f':shared-ui:package{target}'], cwd=ROOT, check=True,
                    env=dict(os.environ, EMENU_FIREBASE_WEB_KEY=config['apiKey']))
     if not WINDOWS:
-        add_webkit_dependency()
+        package_webkit()
 
 
-def add_webkit_dependency():
+def install_webkit_profile(tree):
+    # Ubuntu restricts user namespaces even for otherwise unconfined processes.
+    # WebKit needs them to start bubblewrap. Never change the system-wide setting.
+    launcher = tree / 'opt/e-menu/bin/E-Menu'
+    if not launcher.is_file() or launcher.is_symlink() or launcher.stat().st_mode & 0o022:
+        raise RuntimeError('Expected a package-owned launcher at the AppArmor attachment path')
+    source = Path(__file__).with_name('opt.e-menu.bin.E-Menu')
+    profile = tree / 'etc/apparmor.d' / source.name
+    profile.parent.mkdir(parents=True, exist_ok=True)
+    profile.write_bytes(source.read_bytes())
+    profile.chmod(0o644)
+    # Let dpkg remove the packaged policy on uninstall; local overrides live separately.
+    hooks = {
+        'postinst': '''if [ "$1" = configure ] && [ -x /lib/apparmor/profile-load ]; then
+    /lib/apparmor/profile-load opt.e-menu.bin.E-Menu
+fi''',
+        'prerm': '''if [ "$1" = remove ] && [ -x /sbin/apparmor_parser ] && [ -d /sys/kernel/security/apparmor ]; then
+    /sbin/apparmor_parser -R /etc/apparmor.d/opt.e-menu.bin.E-Menu || echo 'Could not unload E-Menu profile' >&2
+fi''',
+    }
+    for name, hook in hooks.items():
+        path = tree / 'DEBIAN' / name
+        script = path.read_text(encoding='utf-8').rstrip()
+        if not script.endswith('\nexit 0'):
+            raise RuntimeError(f'Unexpected jpackage {name} script')
+        if hook not in script:
+            path.write_text(script.removesuffix('exit 0') + hook + '\nexit 0\n', encoding='utf-8')
+        subprocess.run(['sh', '-n', path], check=True)
+
+
+def package_webkit():
     # jpackage cannot discover a library loaded with JNA from ELF dependencies.
     directory = ROOT / 'shared-ui/build/compose/binaries/main/deb'
     packages = list(directory.glob('*.deb'))
@@ -43,6 +73,7 @@ def add_webkit_dependency():
     with tempfile.TemporaryDirectory(prefix='e-menu-deb-control-', dir=directory) as tmp:
         tree = Path(tmp, 'contents')
         subprocess.run(['dpkg-deb', '--raw-extract', str(package), str(tree)], check=True)
+        install_webkit_profile(tree)
         control = tree / 'DEBIAN/control'
         text = control.read_text(encoding='utf-8')
         dependency = 'libwebkit2gtk-4.1-0'

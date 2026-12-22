@@ -32,14 +32,16 @@ jobs:
         run: cp app/google-services.example.json app/google-services.json
       - name: Package the desktop client with a bundled runtime
         run: python firebase-tests/checkout/desktop.py package
-      - name: Install Debian package
+      - name: Upgrade the published Debian package on Ubuntu
         if: runner.os == 'Linux'
         run: |
+          curl --fail --location --retry 3 --proto '=https' -o previous.deb \
+            https://github.com/Liliwqt/E-Menu/releases/download/v1.2.1/E-Menu-1.2.1-linux-amd64.deb
+          echo '01f706f863f8417e21884e47ffe643b964f73f5e5687f954c971d2f7939eb35f  previous.deb' | sha256sum --check
           # The minimal runner lacks the XDG menu directories provided by Ubuntu Desktop.
           for attempt in 1 2 3; do
             if sudo apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update &&
-               sudo apt-get -o Acquire::Retries=3 install -y gnome-menus x11-utils xvfb libxtst6 &&
-               sudo apt-get -o Acquire::Retries=3 install -y ./shared-ui/build/compose/binaries/main/deb/*.deb; then
+               sudo apt-get -o Acquire::Retries=3 install -y gnome-menus x11-utils xvfb libxtst6 ./previous.deb; then
               break
             fi
             if [ "$attempt" -eq 3 ]; then
@@ -47,6 +49,11 @@ jobs:
             fi
             sleep "$((attempt * 5))"
           done
+          test "$(dpkg-query -W -f='${Version}' e-menu)" = 1.2.1
+          sudo apt-get -o Acquire::Retries=3 install -y ./shared-ui/build/compose/binaries/main/deb/*.deb
+          dpkg --compare-versions "$(dpkg-query -W -f='${Version}' e-menu)" gt 1.2.1
+          test "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)" = 1
+          sudo aa-status --json | python -c 'import json,sys; assert "e-menu-webkit" in json.load(sys.stdin)["profiles"]'
           python firebase-tests/checkout/installed_shortcut.py
       - name: Install MSI
         if: runner.os == 'Windows'
@@ -67,7 +74,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: Liliwqt/E-Menu-Web
-          ref: 0627d8ad8973c2baf350b28d497b6a056ce2647d
+          ref: b6cd5ecd6b676df928c274bc10273956a869691e
           path: test-backend
           sparse-checkout: agent-core
           persist-credentials: false

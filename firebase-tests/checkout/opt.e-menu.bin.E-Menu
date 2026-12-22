@@ -1,0 +1,9 @@
+# Ubuntu 24.04: WebKitGTK needs user namespaces to sandbox its child processes.
+# As with Ubuntu's Epiphany profile, attach only to the installed launcher.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile e-menu-webkit /opt/e-menu/bin/E-Menu flags=(unconfined) {
+  userns,
+  include if exists <local/opt.e-menu.bin.E-Menu>
+}
